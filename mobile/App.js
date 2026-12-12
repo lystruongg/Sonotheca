@@ -17,7 +17,7 @@ import {
   View,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
@@ -93,8 +93,41 @@ const DEFAULT_FX = {
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 const SLEEP_OPTIONS = [0, 15, 30, 45, 60];
 
+const COLLECTION_SORT_OPTIONS = [
+  { value: "name_asc", label: "Tên A → Z" },
+  { value: "name_desc", label: "Tên Z → A" },
+  { value: "release_desc", label: "Phát hành mới nhất" },
+  { value: "release_asc", label: "Phát hành cũ nhất" },
+  { value: "tracks_desc", label: "Nhiều bài hát nhất" },
+  { value: "artist_asc", label: "Theo nghệ sĩ (A–Z)" },
+  { value: "created_desc", label: "Mới tạo gần đây" },
+];
+
+function guessCollectionType(releaseTypeRaw) {
+  const rt = String(releaseTypeRaw || "").trim().toLowerCase();
+  if (!rt) return "album";
+  if (rt.includes("repackage") || rt.includes("reissue") || rt.includes("tái bản")) return "repackage";
+  if (rt.includes("single album") || rt.includes("physical")) return "single_album";
+  if (rt.includes("digital single") || rt === "single") return "single";
+  if (rt.includes("ep") || rt.includes("mini")) return "ep";
+  if (rt.includes("compilation") || rt.includes("best") || rt.includes("tuyển tập")) return "compilation";
+  if (rt.includes("live") || rt.includes("concert")) return "live";
+  if (rt.includes("video") || rt.includes("dvd") || rt.includes("blu-ray")) return "video_album";
+  if (rt.includes("ost") || rt.includes("soundtrack") || rt.includes("nhạc phim")) return "ost";
+  if (rt.includes("collab") || rt.includes("project") || rt.includes("promotional") || rt.includes("hợp tác")) return "collab";
+  if (rt.includes("mixtape")) return "mixtape";
+  return "album";
+}
+
+function extractReleaseYear(dateStr) {
+  const m = /(\d{4})/.exec(String(dateStr || ""));
+  return m ? m[1] : "";
+}
+
 function SonothecaMobileApp() {
-  const [activeTab, setActiveTab] = useState("library"); // "library" | "collections" | "favorites" | "settings"
+  const insets = useSafeAreaInsets();
+  const navBottomPad = Math.max(10, Math.round((insets.bottom || 0) * 0.72));
+  const [activeTab, setActiveTab] = useState("library"); // "library" | "collections" | "favorites" | "stats" | "settings"
   const [playlist, setPlaylist] = useState([]);
   const [collections, setCollections] = useState([]);
   const [artistProfiles, setArtistProfiles] = useState({});
@@ -143,6 +176,11 @@ function SonothecaMobileApp() {
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
   const [editingCollection, setEditingCollection] = useState(null);
   const [colTypeFilter, setColTypeFilter] = useState("all");
+  const [colSearch, setColSearch] = useState("");
+  const [colSortBy, setColSortBy] = useState("name_asc");
+  const [colArtistFilter, setColArtistFilter] = useState("");
+  const [colYearFilter, setColYearFilter] = useState("");
+  const [colFilterOpen, setColFilterOpen] = useState(false);
   const [activeCollectionId, setActiveCollectionId] = useState(null);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [queueSheetOpen, setQueueSheetOpen] = useState(false);
@@ -1328,8 +1366,8 @@ function SonothecaMobileApp() {
     return sortedKeys.map((key) => ({ title: key, data: groups.get(key) }));
   }, [filteredSongs, sortBy]);
 
-  // Collections Gallery (user-created + virtual albums)
-  const allCollections = useMemo(() => {
+  // Collections Gallery (user-created + virtual albums with smart type detection)
+  const rawAllCollections = useMemo(() => {
     const names = new Set(collections.map((c) => c.name.trim().toLowerCase()));
     const virtualMap = new Map();
     playlist.forEach((s) => {
@@ -1341,11 +1379,12 @@ function SonothecaMobileApp() {
             id: `virtual::${key}`,
             isVirtual: true,
             name: alb.trim(),
-            type: "album",
+            type: guessCollectionType(s.metadata?.releaseType),
             artist: s.metadata?.artist || "",
-            releaseDate: s.metadata?.releaseDate || "",
+            releaseDate: s.metadata?.releaseDate || s.metadata?.year || "",
             cover: s.metadata?.picture || null,
             songIds: [],
+            createdAt: s.addedAt || 0,
           });
         }
         const item = virtualMap.get(key);
@@ -1353,14 +1392,95 @@ function SonothecaMobileApp() {
         if (!item.cover && s.metadata?.picture) item.cover = s.metadata.picture;
       });
     });
-    const combined = [...collections, ...virtualMap.values()];
-    if (colTypeFilter === "all") return combined;
-    return combined.filter((c) => c.type === colTypeFilter);
-  }, [collections, playlist, colTypeFilter]);
+    return [...collections, ...virtualMap.values()];
+  }, [collections, playlist]);
+
+  const collectionFilterMeta = useMemo(() => {
+    const artistSet = new Set();
+    const yearSet = new Set();
+    const typeCounts = new Map();
+    rawAllCollections.forEach((c) => {
+      typeCounts.set(c.type, (typeCounts.get(c.type) || 0) + 1);
+      if (c.artist && c.artist !== "Nghệ sĩ chưa rõ") {
+        c.artist
+          .split(/[,;]+/)
+          .map((a) => a.trim())
+          .filter(Boolean)
+          .forEach((a) => artistSet.add(a));
+      }
+      const yr = extractReleaseYear(c.releaseDate);
+      if (yr) yearSet.add(yr);
+    });
+    return {
+      artists: [...artistSet].sort((a, b) => a.localeCompare(b, "vi")),
+      years: [...yearSet].sort((a, b) => b.localeCompare(a)),
+      typeCounts,
+    };
+  }, [rawAllCollections]);
+
+  const activeColFilterCount = [
+    colArtistFilter,
+    colYearFilter,
+    colTypeFilter !== "all" ? colTypeFilter : "",
+  ].filter(Boolean).length;
+
+  const allCollections = useMemo(() => {
+    const q = colSearch.trim().toLowerCase();
+    return rawAllCollections
+      .filter((c) => {
+        if (colTypeFilter !== "all" && c.type !== colTypeFilter) return false;
+        if (colArtistFilter) {
+          const arts = String(c.artist || "")
+            .split(/[,;]+/)
+            .map((a) => a.trim().toLowerCase());
+          if (!arts.includes(colArtistFilter.toLowerCase())) return false;
+        }
+        if (colYearFilter && extractReleaseYear(c.releaseDate) !== colYearFilter) return false;
+        if (q) {
+          const typeLbl = (COLLECTION_TYPES.find((t) => t.id === c.type)?.label || "").toLowerCase();
+          if (
+            !String(c.name || "").toLowerCase().includes(q) &&
+            !String(c.artist || "").toLowerCase().includes(q) &&
+            !typeLbl.includes(q) &&
+            !String(c.releaseDate || "").toLowerCase().includes(q)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (colSortBy === "name_desc") return String(b.name || "").localeCompare(String(a.name || ""), "vi");
+        if (colSortBy === "release_desc") {
+          const da = String(a.releaseDate || "");
+          const db = String(b.releaseDate || "");
+          if (da !== db) return db.localeCompare(da);
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "release_asc") {
+          const da = String(a.releaseDate || "9999");
+          const db = String(b.releaseDate || "9999");
+          if (da !== db) return da.localeCompare(db);
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "tracks_desc") {
+          const diff = (b.songIds?.length || 0) - (a.songIds?.length || 0);
+          if (diff !== 0) return diff;
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "artist_asc") {
+          const cmp = String(a.artist || "zzz").localeCompare(String(b.artist || "zzz"), "vi");
+          if (cmp !== 0) return cmp;
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "created_desc") return (b.createdAt || 0) - (a.createdAt || 0);
+        return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+      });
+  }, [rawAllCollections, colTypeFilter, colSearch, colArtistFilter, colYearFilter, colSortBy]);
 
   const activeCollection = useMemo(
-    () => allCollections.find((c) => c.id === activeCollectionId) || null,
-    [allCollections, activeCollectionId]
+    () => rawAllCollections.find((c) => c.id === activeCollectionId) || null,
+    [rawAllCollections, activeCollectionId]
   );
 
   // Real-time Artist Statistics across ALL songs (supports multi-artist songs)
@@ -2606,17 +2726,131 @@ function SonothecaMobileApp() {
                 </>
               ) : (
                 <>
+                  {rawAllCollections.length > 0 && (
+                    <View style={{ gap: 8 }}>
+                      <View style={[styles.searchBox, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+                        <Ionicons name="search" size={16} color={surface.textMuted} />
+                        <TextInput
+                          style={[styles.searchInput, { color: surface.text }]}
+                          value={colSearch}
+                          onChangeText={setColSearch}
+                          placeholder="Tìm album, playlist, ca sĩ, năm..."
+                          placeholderTextColor={surface.textMuted}
+                        />
+                        {!!colSearch && (
+                          <Pressable onPress={() => setColSearch("")}>
+                            <Ionicons name="close-circle" size={17} color={surface.textMuted} />
+                          </Pressable>
+                        )}
+                      </View>
+
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                        <Pressable
+                          style={[styles.chipBtn, { backgroundColor: surface.elevated, borderColor: surface.border }]}
+                          onPress={() => setFilterPicker("col_sort")}
+                        >
+                          <Ionicons name="swap-vertical" size={14} color={accent.accent} />
+                          <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                            {COLLECTION_SORT_OPTIONS.find((o) => o.value === colSortBy)?.label || "Sắp xếp"}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          style={[
+                            styles.chipBtn,
+                            {
+                              backgroundColor: colFilterOpen || activeColFilterCount > 0 ? accent.soft : surface.elevated,
+                              borderColor: colFilterOpen || activeColFilterCount > 0 ? accent.accent : surface.border,
+                            },
+                          ]}
+                          onPress={() => setColFilterOpen((o) => !o)}
+                        >
+                          <Ionicons
+                            name="funnel-outline"
+                            size={14}
+                            color={colFilterOpen || activeColFilterCount > 0 ? accent.accent : surface.textSec}
+                          />
+                          <Text
+                            style={{
+                              color: colFilterOpen || activeColFilterCount > 0 ? accent.accent : surface.textSec,
+                              fontWeight: "700",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            Bộ lọc{activeColFilterCount > 0 ? ` (${activeColFilterCount})` : ""}
+                          </Text>
+                        </Pressable>
+
+                        {(activeColFilterCount > 0 || colSearch.trim().length > 0) && (
+                          <Pressable
+                            style={[styles.chipBtn, { backgroundColor: "rgba(255,92,114,0.12)", borderColor: "rgba(255,92,114,0.3)" }]}
+                            onPress={() => {
+                              setColTypeFilter("all");
+                              setColArtistFilter("");
+                              setColYearFilter("");
+                              setColSearch("");
+                            }}
+                          >
+                            <Ionicons name="close" size={14} color="#ff5c72" />
+                            <Text style={{ color: "#ff5c72", fontWeight: "700", fontSize: 12.5 }}>Đặt lại</Text>
+                          </Pressable>
+                        )}
+                      </ScrollView>
+
+                      {colFilterOpen && (
+                        <View style={[styles.filterCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                            <Pressable
+                              style={[styles.miniFilterBtn, { backgroundColor: colTypeFilter !== "all" ? accent.soft : surface.surface }]}
+                              onPress={() => setFilterPicker("col_type")}
+                            >
+                              <Text style={{ color: colTypeFilter !== "all" ? accent.accent : surface.textSec, fontSize: 12, fontWeight: "700" }}>
+                                {colTypeFilter !== "all"
+                                  ? COLLECTION_TYPES.find((t) => t.id === colTypeFilter)?.label || "Loại"
+                                  : "Loại phát hành"}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.miniFilterBtn, { backgroundColor: colArtistFilter ? accent.soft : surface.surface }]}
+                              onPress={() => setFilterPicker("col_artist")}
+                            >
+                              <Text style={{ color: colArtistFilter ? accent.accent : surface.textSec, fontSize: 12, fontWeight: "700" }}>
+                                {colArtistFilter || "Ca sĩ"}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.miniFilterBtn, { backgroundColor: colYearFilter ? accent.soft : surface.surface }]}
+                              onPress={() => setFilterPicker("col_year")}
+                            >
+                              <Text style={{ color: colYearFilter ? accent.accent : surface.textSec, fontSize: 12, fontWeight: "700" }}>
+                                {colYearFilter ? `Năm ${colYearFilter}` : "Năm phát hành"}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  )}
+
                   {allCollections.length === 0 ? (
                 <View style={styles.emptyWrap}>
                   <Ionicons name="albums-outline" size={44} color={accent.accent} />
-                  <Text style={[styles.emptyTitle, { color: surface.text }]}>Chưa có Playlist / Album</Text>
+                  <Text style={[styles.emptyTitle, { color: surface.text }]}>
+                    {rawAllCollections.length === 0
+                      ? "Chưa có Playlist / Album"
+                      : "Không tìm thấy bộ sưu tập phù hợp"}
+                  </Text>
                   <Text style={[styles.emptyDesc, { color: surface.textSec }]}>
-                    Tạo Album, EP, Single hoặc Playlist với ảnh bìa độc lập so với từng bài hát.
+                    {rawAllCollections.length === 0
+                      ? "Tạo Studio Album, Repackage, EP, Single, Live Album, OST hoặc Playlist với ảnh bìa độc lập."
+                      : "Hãy thử đổi bộ lọc loại phát hành, nghệ sĩ, năm hoặc từ khóa tìm kiếm."}
                   </Text>
                 </View>
               ) : (
                 <View style={styles.colGrid}>
-                  {allCollections.map((col) => (
+                  {allCollections.map((col) => {
+                    const yr = extractReleaseYear(col.releaseDate);
+                    return (
                     <Pressable
                       key={col.id}
                       style={[styles.colCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}
@@ -2638,17 +2872,18 @@ function SonothecaMobileApp() {
                           <Ionicons name="trash-outline" size={14} color="#fff" />
                         </Pressable>
                       </View>
-                      <Text style={{ color: accent.accent, fontSize: 10, fontWeight: "800", marginTop: 6 }}>
+                      <Text numberOfLines={1} style={{ color: accent.accent, fontSize: 10, fontWeight: "800", marginTop: 6 }}>
                         {(COLLECTION_TYPES.find((c) => c.id === col.type)?.label || "Album").toUpperCase()}
                       </Text>
                       <Text numberOfLines={1} style={{ color: surface.text, fontWeight: "700", fontSize: 14 }}>
                         {col.name}
                       </Text>
                       <Text numberOfLines={1} style={{ color: surface.textMuted, fontSize: 11.5 }}>
-                        {(col.songIds || []).length} bài hát
+                        {(col.songIds || []).length} bài{yr ? ` • ${yr}` : ""}
                       </Text>
                     </Pressable>
-                  ))}
+                    );
+                  })}
                 </View>
               )}
                 </>
@@ -3142,7 +3377,7 @@ function SonothecaMobileApp() {
 
       {/* Floating Hi-Fi Luxury Mini-Player Bar (Opaque Vinyl-Sleeve + Peeking Spinning Disc) */}
       {currentSong && !nowPlayingOpen && (
-        <View style={styles.miniPlayerWrap}>
+        <View style={[styles.miniPlayerWrap, { bottom: 64 + navBottomPad }]}>
           <Pressable
             style={[
               styles.miniPlayer,
@@ -3274,9 +3509,18 @@ function SonothecaMobileApp() {
         </View>
       )}
 
-      {/* Thumb-Zone Native Bottom Navigation (Hidden when on dedicated Now Playing screen) */}
+      {/* Thumb-Zone Native Bottom Navigation (Proper iOS Home Indicator Safe-Area Padding!) */}
       {!(nowPlayingOpen && currentSong) && (
-        <View style={[styles.bottomNav, { backgroundColor: surface.elevated, borderTopColor: surface.border }]}>
+        <View
+          style={[
+            styles.bottomNav,
+            {
+              backgroundColor: surface.elevated,
+              borderTopColor: surface.border,
+              paddingBottom: navBottomPad,
+            },
+          ]}
+        >
           {[
             { key: "library", label: "Thư viện", icon: "musical-notes-outline", activeIcon: "musical-notes" },
             { key: "collections", label: "Bộ sưu tập", icon: "albums-outline", activeIcon: "albums" },
@@ -3963,6 +4207,60 @@ function SonothecaMobileApp() {
         options={[{ value: "", label: "Tất cả loại" }, ...RELEASE_TYPES.map((v) => ({ value: v, label: v }))]}
         selectedValue={filterType}
         onSelectSingle={setFilterType}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+
+      {/* Album / Collection Sort & Filter Pickers */}
+      <OptionPickerModal
+        visible={filterPicker === "col_sort"}
+        title="Sắp xếp Bộ sưu tập / Album"
+        options={COLLECTION_SORT_OPTIONS}
+        selectedValue={colSortBy}
+        onSelectSingle={setColSortBy}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+      <OptionPickerModal
+        visible={filterPicker === "col_type"}
+        title="Lọc theo Loại phát hành"
+        options={[
+          { value: "all", label: "Tất cả loại phát hành" },
+          ...COLLECTION_TYPES.map((ct) => {
+            const count = collectionFilterMeta.typeCounts.get(ct.id) || 0;
+            return { value: ct.id, label: `${ct.label}${count ? ` (${count})` : ""}` };
+          }),
+        ]}
+        selectedValue={colTypeFilter}
+        onSelectSingle={setColTypeFilter}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+      <OptionPickerModal
+        visible={filterPicker === "col_artist"}
+        title="Lọc Album theo Ca sĩ"
+        options={[
+          { value: "", label: "Tất cả ca sĩ" },
+          ...collectionFilterMeta.artists.map((v) => ({ value: v, label: v })),
+        ]}
+        selectedValue={colArtistFilter}
+        onSelectSingle={setColArtistFilter}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+      <OptionPickerModal
+        visible={filterPicker === "col_year"}
+        title="Lọc Album theo Năm phát hành"
+        options={[
+          { value: "", label: "Tất cả năm phát hành" },
+          ...collectionFilterMeta.years.map((v) => ({ value: v, label: `Năm ${v}` })),
+        ]}
+        selectedValue={colYearFilter}
+        onSelectSingle={setColYearFilter}
         onClose={() => setFilterPicker(null)}
         surface={surface}
         accent={accent}

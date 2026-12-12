@@ -2150,10 +2150,10 @@ input:focus-visible {
     padding: 0;
   }
   .brand__tag,
-  .header-upload-btn span {
+  .top-header .header-upload-btn span {
     display: none;
   }
-  .header-upload-btn {
+  .top-header .header-upload-btn {
     padding: 9px 12px;
   }
   .meta-grid,
@@ -4600,13 +4600,13 @@ input:focus-visible {
     color: var(--text-primary);
   }
 
-  /* Compact Swipeable Mobile Mini-Player floating cleanly ABOVE the 5-tab Bottom Nav */
+  /* Compact Swipeable Mobile Mini-Player floating cleanly ABOVE the slim 5-tab Bottom Nav */
   .mobile-mini-player-wrap {
     display: block;
     position: fixed;
     left: 10px;
     right: 10px;
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px) * 0.45);
     z-index: 108;
   }
 
@@ -4844,7 +4844,7 @@ input:focus-visible {
     transition: width 0.2s linear;
   }
 
-  /* Sleek Single-Row 5-Tab iOS Frosted Glass Bottom Navigation Bar */
+  /* Sleek Single-Row 5-Tab iOS Frosted Glass Bottom Navigation Bar (Calibrated for iPhone Home Indicator) */
   .mobile-bottom-nav {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -4854,13 +4854,12 @@ input:focus-visible {
     right: 0;
     bottom: 0;
     z-index: 110;
-    height: calc(64px + env(safe-area-inset-bottom, 0px));
-    background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+    background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
     backdrop-filter: blur(30px) saturate(190%);
     -webkit-backdrop-filter: blur(30px) saturate(190%);
     border-top: 1px solid var(--border-subtle);
     box-shadow: 0 -6px 24px rgba(15, 16, 28, 0.08);
-    padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 5px 6px max(6px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
   }
 
   .mobile-nav-item {
@@ -7505,4 +7504,74 @@ input:focus-visible {
     flex: 1;
     justify-content: center;
   }
+
+  .top-header .header-upload-btn {
+    width: 38px;
+    min-width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .collections-controls-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .collections-controls-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .collections-controls-bar > * {
+    flex-shrink: 0;
+  }
+
+  .collections-result-count {
+    display: none;
+  }
+}
+
+/* Collections / Albums Sort & Multi-Facet Filter Bar */
+.collections-controls-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.collections-controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.collections-result-count {
+  margin-left: auto;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.collections-editorial-nav {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+}
+
+.collections-editorial-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.collections-editorial-nav > * {
+  flex-shrink: 0;
+}
+
+.modal-type-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 8px;
+  max-height: 224px;
+  overflow-y: auto;
+  padding-right: 2px;
 }

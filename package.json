@@ -6,6 +6,7 @@
   "scripts": {
     "start": "npm --prefix mobile start",
     "mobile": "npm --prefix mobile start",
+    "mobile:publish": "npm --prefix mobile run publish:expo",
     "android": "npm --prefix mobile run android",
     "ios": "npm --prefix mobile run ios",
     "dev": "vite",

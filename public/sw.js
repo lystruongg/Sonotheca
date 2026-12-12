@@ -1,5 +1,13 @@
-const CACHE_NAME = "sonotheca-shell-v1";
-const APP_SHELL = ["/", "/index.html", "/sonotheca.svg", "/manifest.webmanifest"];
+const CACHE_NAME = "sonotheca-shell-v2";
+const APP_SHELL = [
+  "/",
+  "/index.html",
+  "/sonotheca.svg",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/manifest.webmanifest",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

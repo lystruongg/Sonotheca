@@ -185,23 +185,34 @@ export const VISUALIZER_STYLE_OPTIONS = [
 
 export const COLLECTION_TYPES = [
   { id: "playlist", label: "Playlist", desc: "Danh sách phát tự do" },
-  { id: "album", label: "Album", desc: "Tuyển tập đầy đủ (LP)" },
-  { id: "ep", label: "EP", desc: "Đĩa mở rộng (3–6 bài)" },
-  { id: "single", label: "Single", desc: "Đĩa đơn phát hành riêng" },
-  { id: "mixtape", label: "Mixtape / OST", desc: "Nhạc phim hoặc mixtape" },
+  { id: "album", label: "Studio Album", desc: "Full Album / Album phòng thu" },
+  { id: "repackage", label: "Repackage / Reissue", desc: "Album tái bản mở rộng" },
+  { id: "ep", label: "EP / Mini Album", desc: "Đĩa mở rộng (3–7 bài)" },
+  { id: "single_album", label: "Single Album", desc: "Đĩa đơn vật lý (Physical Single)" },
+  { id: "single", label: "Digital Single", desc: "Đĩa đơn kỹ thuật số" },
+  { id: "compilation", label: "Compilation / Best", desc: "Album tuyển tập chọn lọc" },
+  { id: "live", label: "Live Album", desc: "Album ghi âm trực tiếp" },
+  { id: "ost", label: "OST", desc: "Nhạc phim / Trò chơi" },
+  { id: "video_album", label: "Video Album", desc: "DVD / Blu-ray / Concert" },
+  { id: "collab", label: "Project / Collab", desc: "Đĩa đơn quảng bá & Hợp tác" },
+  { id: "mixtape", label: "Mixtape", desc: "Bản thu độc lập" },
 ];
 
 export const RELEASE_TYPE_SUGGESTIONS = [
-  "Single",
-  "EP",
-  "Album",
-  "Mini Album",
-  "Mixtape",
+  "Studio Album",
+  "Repackage / Reissue",
+  "EP / Mini Album",
+  "Single Album",
+  "Digital Single",
+  "Compilation / Best",
+  "Live Album",
   "OST",
-  "Live",
+  "Video Album",
+  "Project / Collab",
+  "Mixtape",
   "Remix",
   "Acoustic",
-  "Compilation",
+  "Demo",
 ];
 
 export const GENRE_SUGGESTIONS = [

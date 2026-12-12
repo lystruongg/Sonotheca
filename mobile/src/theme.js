@@ -129,22 +129,34 @@ export const VINYL_STYLES = [
 
 export const COLLECTION_TYPES = [
   { id: "playlist", label: "Playlist" },
-  { id: "album", label: "Album" },
-  { id: "ep", label: "EP" },
-  { id: "single", label: "Single" },
-  { id: "mixtape", label: "Mixtape / OST" },
+  { id: "album", label: "Studio Album" },
+  { id: "repackage", label: "Repackage" },
+  { id: "ep", label: "EP / Mini Album" },
+  { id: "single_album", label: "Single Album" },
+  { id: "single", label: "Digital Single" },
+  { id: "compilation", label: "Compilation / Best" },
+  { id: "live", label: "Live Album" },
+  { id: "ost", label: "OST" },
+  { id: "video_album", label: "Video Album" },
+  { id: "collab", label: "Project / Collab" },
+  { id: "mixtape", label: "Mixtape" },
 ];
 
 export const RELEASE_TYPES = [
-  "Single",
-  "EP",
-  "Album",
-  "Mini Album",
-  "Mixtape",
+  "Studio Album",
+  "Repackage / Reissue",
+  "EP / Mini Album",
+  "Single Album",
+  "Digital Single",
+  "Compilation / Best",
+  "Live Album",
   "OST",
-  "Live",
+  "Video Album",
+  "Project / Collab",
+  "Mixtape",
   "Remix",
   "Acoustic",
+  "Demo",
 ];
 
 export const GENRE_SUGGESTIONS = [

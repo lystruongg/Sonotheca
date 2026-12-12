@@ -5,6 +5,7 @@ import {
   BackIcon,
   CloseIcon,
   EditIcon,
+  FilterIcon,
   GripVerticalIcon,
   HeartIcon,
   LayersIcon,
@@ -17,8 +18,40 @@ import {
 } from "./Icons";
 import CollectionModal from "./CollectionModal";
 import ArtistEditModal from "./ArtistEditModal";
+import SmartSelect from "./SmartSelect";
 import { COLLECTION_TYPES } from "../themePresets";
 import { formatMultiValues, formatReleaseDateDisplay } from "../utils/id3";
+
+const COLLECTION_SORT_OPTIONS = [
+  { value: "name_asc", label: "Sắp xếp: Tên A → Z" },
+  { value: "name_desc", label: "Sắp xếp: Tên Z → A" },
+  { value: "release_desc", label: "Phát hành mới nhất" },
+  { value: "release_asc", label: "Phát hành cũ nhất" },
+  { value: "tracks_desc", label: "Nhiều bài hát nhất" },
+  { value: "artist_asc", label: "Theo nghệ sĩ (A–Z)" },
+  { value: "created_desc", label: "Mới tạo gần đây" },
+];
+
+function guessCollectionType(releaseTypeRaw) {
+  const rt = String(releaseTypeRaw || "").trim().toLowerCase();
+  if (!rt) return "album";
+  if (rt.includes("repackage") || rt.includes("reissue") || rt.includes("tái bản")) return "repackage";
+  if (rt.includes("single album") || rt.includes("physical")) return "single_album";
+  if (rt.includes("digital single") || rt === "single") return "single";
+  if (rt.includes("ep") || rt.includes("mini")) return "ep";
+  if (rt.includes("compilation") || rt.includes("best") || rt.includes("tuyển tập")) return "compilation";
+  if (rt.includes("live") || rt.includes("concert")) return "live";
+  if (rt.includes("video") || rt.includes("dvd") || rt.includes("blu-ray")) return "video_album";
+  if (rt.includes("ost") || rt.includes("soundtrack") || rt.includes("nhạc phim")) return "ost";
+  if (rt.includes("collab") || rt.includes("project") || rt.includes("promotional") || rt.includes("hợp tác")) return "collab";
+  if (rt.includes("mixtape")) return "mixtape";
+  return "album";
+}
+
+function extractReleaseYear(dateStr) {
+  const m = /(\d{4})/.exec(String(dateStr || ""));
+  return m ? m[1] : "";
+}
 
 function formatDuration(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "--:--";
@@ -53,6 +86,11 @@ export default function CollectionsView({
 }) {
   const [sectionMode, setSectionMode] = useState("collections"); // "collections" | "artists"
   const [typeFilter, setTypeFilter] = useState("all");
+  const [colQuery, setColQuery] = useState("");
+  const [colSortBy, setColSortBy] = useState("name_asc");
+  const [colArtistFilter, setColArtistFilter] = useState("");
+  const [colYearFilter, setColYearFilter] = useState("");
+  const [colFilterOpen, setColFilterOpen] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [selectedArtistKey, setSelectedArtistKey] = useState(null);
   const [artistQuery, setArtistQuery] = useState("");
@@ -151,15 +189,7 @@ export default function CollectionsView({
         const key = alb.trim().toLowerCase();
         if (!key || existingNames.has(key)) continue;
         if (!virtualMap.has(key)) {
-          const rt = (song.metadata?.releaseType || "").toLowerCase();
-          const guessedType =
-            rt === "ep" || rt === "mini album"
-              ? "ep"
-              : rt === "single"
-              ? "single"
-              : rt === "mixtape" || rt === "ost"
-              ? "mixtape"
-              : "album";
+          const guessedType = guessCollectionType(song.metadata?.releaseType);
           virtualMap.set(key, {
             id: `virtual::${key}`,
             isVirtual: true,
@@ -170,6 +200,7 @@ export default function CollectionsView({
             cover: song.metadata?.picture || null,
             description: "",
             songIds: [],
+            createdAt: song.addedAt || 0,
           });
         }
         const entry = virtualMap.get(key);
@@ -181,10 +212,108 @@ export default function CollectionsView({
     return [...collections, ...virtualMap.values()];
   }, [collections, playlist]);
 
+  // Dynamic filter dropdown options for Collections / Albums
+  const collectionFilterOptions = useMemo(() => {
+    const artistSet = new Set();
+    const yearSet = new Set();
+    const typeCounts = new Map();
+
+    for (const item of allItems) {
+      typeCounts.set(item.type, (typeCounts.get(item.type) || 0) + 1);
+      if (item.artist && item.artist !== "Nghệ sĩ chưa rõ") {
+        item.artist
+          .split(/[,;]+/)
+          .map((a) => a.trim())
+          .filter(Boolean)
+          .forEach((a) => artistSet.add(a));
+      }
+      const yr = extractReleaseYear(item.releaseDate);
+      if (yr) yearSet.add(yr);
+    }
+
+    return {
+      artists: [
+        { value: "", label: "Tất cả nghệ sĩ" },
+        ...[...artistSet].sort((a, b) => a.localeCompare(b, "vi")).map((a) => ({ value: a, label: a })),
+      ],
+      years: [
+        { value: "", label: "Tất cả năm phát hành" },
+        ...[...yearSet].sort((a, b) => b.localeCompare(a)).map((y) => ({ value: y, label: `Năm ${y}` })),
+      ],
+      types: [
+        { value: "all", label: "Tất cả loại phát hành" },
+        ...COLLECTION_TYPES.map((ct) => ({
+          value: ct.id,
+          label: `${ct.label}${typeCounts.get(ct.id) ? ` (${typeCounts.get(ct.id)})` : ""}`,
+        })),
+      ],
+      typeCounts,
+    };
+  }, [allItems]);
+
+  const activeColFilterCount = [
+    colArtistFilter,
+    colYearFilter,
+    typeFilter !== "all" ? typeFilter : "",
+  ].filter(Boolean).length;
+
   const filteredItems = useMemo(() => {
-    if (typeFilter === "all") return allItems;
-    return allItems.filter((item) => item.type === typeFilter);
-  }, [allItems, typeFilter]);
+    const q = colQuery.trim().toLowerCase();
+    return allItems
+      .filter((item) => {
+        if (typeFilter !== "all" && item.type !== typeFilter) return false;
+        if (colArtistFilter) {
+          const arts = String(item.artist || "")
+            .split(/[,;]+/)
+            .map((a) => a.trim().toLowerCase());
+          if (!arts.includes(colArtistFilter.toLowerCase())) return false;
+        }
+        if (colYearFilter && extractReleaseYear(item.releaseDate) !== colYearFilter) {
+          return false;
+        }
+        if (q) {
+          const matchName = String(item.name || "").toLowerCase().includes(q);
+          const matchArtist = String(item.artist || "").toLowerCase().includes(q);
+          const matchType = getTypeLabel(item.type).toLowerCase().includes(q);
+          const matchDate = String(item.releaseDate || "").toLowerCase().includes(q);
+          if (!matchName && !matchArtist && !matchType && !matchDate) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (colSortBy === "name_desc") {
+          return String(b.name || "").localeCompare(String(a.name || ""), "vi");
+        }
+        if (colSortBy === "release_desc") {
+          const da = String(a.releaseDate || "");
+          const db = String(b.releaseDate || "");
+          if (da !== db) return db.localeCompare(da);
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "release_asc") {
+          const da = String(a.releaseDate || "9999");
+          const db = String(b.releaseDate || "9999");
+          if (da !== db) return da.localeCompare(db);
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "tracks_desc") {
+          const diff = (b.songIds?.length || 0) - (a.songIds?.length || 0);
+          if (diff !== 0) return diff;
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "artist_asc") {
+          const aa = String(a.artist || "zzz");
+          const ab = String(b.artist || "zzz");
+          const cmp = aa.localeCompare(ab, "vi");
+          if (cmp !== 0) return cmp;
+          return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+        }
+        if (colSortBy === "created_desc") {
+          return (b.createdAt || 0) - (a.createdAt || 0);
+        }
+        return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+      });
+  }, [allItems, typeFilter, colQuery, colArtistFilter, colYearFilter, colSortBy]);
 
   const activeCollection = useMemo(
     () => allItems.find((item) => item.id === selectedId) || null,
@@ -765,29 +894,56 @@ export default function CollectionsView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          {sectionMode === "artists" && artistStats.length > 0 && (
-            <div className="search-box" style={{ width: "240px" }}>
-              <span className="search-box__icon">
-                <SearchIcon size={15} />
-              </span>
-              <input
-                type="text"
-                className="search-box__input"
-                placeholder="Tìm nghệ sĩ..."
-                value={artistQuery}
-                onChange={(e) => setArtistQuery(e.target.value)}
-              />
-              {artistQuery && (
-                <button
-                  type="button"
-                  className="search-box__clear"
-                  onClick={() => setArtistQuery("")}
-                  aria-label="Xóa từ khóa"
-                >
-                  <CloseIcon size={12} />
-                </button>
-              )}
-            </div>
+          {sectionMode === "artists" ? (
+            artistStats.length > 0 && (
+              <div className="search-box" style={{ width: "240px" }}>
+                <span className="search-box__icon">
+                  <SearchIcon size={15} />
+                </span>
+                <input
+                  type="text"
+                  className="search-box__input"
+                  placeholder="Tìm nghệ sĩ..."
+                  value={artistQuery}
+                  onChange={(e) => setArtistQuery(e.target.value)}
+                />
+                {artistQuery && (
+                  <button
+                    type="button"
+                    className="search-box__clear"
+                    onClick={() => setArtistQuery("")}
+                    aria-label="Xóa từ khóa"
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            allItems.length > 0 && (
+              <div className="search-box" style={{ width: "230px" }}>
+                <span className="search-box__icon">
+                  <SearchIcon size={15} />
+                </span>
+                <input
+                  type="text"
+                  className="search-box__input"
+                  placeholder="Tìm album, playlist, ca sĩ..."
+                  value={colQuery}
+                  onChange={(e) => setColQuery(e.target.value)}
+                />
+                {colQuery && (
+                  <button
+                    type="button"
+                    className="search-box__clear"
+                    onClick={() => setColQuery("")}
+                    aria-label="Xóa từ khóa"
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           <button type="button" className="header-upload-btn" onClick={openCreateModal}>
@@ -797,7 +953,7 @@ export default function CollectionsView({
         </div>
       </div>
 
-      {/* Single Clean Editorial Navigation Bar (Albums/Playlists + Artists seamlessly unified!) */}
+      {/* Single Clean Editorial Navigation Bar (All Release Types + Artists seamlessly unified!) */}
       <nav className="collections-editorial-nav" aria-label="Phân loại Bộ sưu tập">
         <button
           type="button"
@@ -810,23 +966,30 @@ export default function CollectionsView({
           }}
         >
           <span>Tất cả</span>
+          {allItems.length > 0 && (
+            <span className="editorial-nav-count">{allItems.length}</span>
+          )}
         </button>
 
-        {COLLECTION_TYPES.map((ct) => (
-          <button
-            key={ct.id}
-            type="button"
-            className={`editorial-nav-tab ${
-              sectionMode === "collections" && typeFilter === ct.id ? "editorial-nav-tab--active" : ""
-            }`}
-            onClick={() => {
-              setSectionMode("collections");
-              setTypeFilter(ct.id);
-            }}
-          >
-            <span>{ct.label}</span>
-          </button>
-        ))}
+        {COLLECTION_TYPES.map((ct) => {
+          const count = collectionFilterOptions.typeCounts.get(ct.id) || 0;
+          return (
+            <button
+              key={ct.id}
+              type="button"
+              className={`editorial-nav-tab ${
+                sectionMode === "collections" && typeFilter === ct.id ? "editorial-nav-tab--active" : ""
+              }`}
+              onClick={() => {
+                setSectionMode("collections");
+                setTypeFilter(ct.id);
+              }}
+            >
+              <span>{ct.label}</span>
+              {count > 0 && <span className="editorial-nav-count">{count}</span>}
+            </button>
+          );
+        })}
 
         <span className="editorial-nav-divider" aria-hidden="true" />
 
@@ -843,6 +1006,83 @@ export default function CollectionsView({
           )}
         </button>
       </nav>
+
+      {/* Album / Collection Sort & Multi-Facet Filter Bar */}
+      {sectionMode === "collections" && allItems.length > 0 && (
+        <div className="collections-controls-wrap">
+          <div className="collections-controls-bar">
+            <div className="playlist-sort-wrap" style={{ minWidth: "184px" }}>
+              <SmartSelect
+                value={colSortBy}
+                onChange={setColSortBy}
+                options={COLLECTION_SORT_OPTIONS}
+                className="smart-select-trigger--pill"
+                ariaLabel="Sắp xếp bộ sưu tập"
+              />
+            </div>
+
+            <button
+              type="button"
+              className={`btn-secondary ${
+                colFilterOpen || activeColFilterCount > 0 ? "btn-secondary--active" : ""
+              }`}
+              onClick={() => setColFilterOpen((o) => !o)}
+            >
+              <FilterIcon size={14} />
+              <span>
+                Bộ lọc{activeColFilterCount > 0 ? ` (${activeColFilterCount})` : ""}
+              </span>
+            </button>
+
+            {(activeColFilterCount > 0 || colQuery.trim()) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setTypeFilter("all");
+                  setColArtistFilter("");
+                  setColYearFilter("");
+                  setColQuery("");
+                }}
+              >
+                <CloseIcon size={13} />
+                <span>Đặt lại</span>
+              </button>
+            )}
+
+            <span className="collections-result-count">
+              {filteredItems.length === allItems.length
+                ? `${allItems.length} mục`
+                : `${filteredItems.length} / ${allItems.length} mục`}
+            </span>
+          </div>
+
+          {colFilterOpen && (
+            <div className="filter-panel">
+              <div className="filter-panel__grid">
+                <SmartSelect
+                  value={typeFilter}
+                  onChange={setTypeFilter}
+                  options={collectionFilterOptions.types}
+                  ariaLabel="Lọc theo loại phát hành"
+                />
+                <SmartSelect
+                  value={colArtistFilter}
+                  onChange={setColArtistFilter}
+                  options={collectionFilterOptions.artists}
+                  ariaLabel="Lọc theo nghệ sĩ"
+                />
+                <SmartSelect
+                  value={colYearFilter}
+                  onChange={setColYearFilter}
+                  options={collectionFilterOptions.years}
+                  ariaLabel="Lọc theo năm phát hành"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {sectionMode === "artists" ? (
         <>
