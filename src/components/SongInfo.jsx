@@ -405,18 +405,13 @@ export default function SongInfo({
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <LyricsIcon size={16} />
               <h2>Lời bài hát</h2>
-              {parsedLyrics.lines.length > 0 && (
-                <span className="release-pill">
-                  {parsedLyrics.hasTimestamps ? "Đồng bộ .LRC" : "Văn bản"}
-                </span>
-              )}
             </div>
 
             <button
               type="button"
               className="btn-secondary"
               style={{ padding: "5px 11px", fontSize: "12px" }}
-              onClick={() => onEditSong?.(songInfo)}
+              onClick={() => onEditSong?.(songInfo, "lyrics")}
             >
               <EditIcon size={13} />
               <span>{parsedLyrics.lines.length > 0 ? "Sửa lời" : "Thêm lời"}</span>
@@ -434,7 +429,7 @@ export default function SongInfo({
                 type="button"
                 className="btn-secondary"
                 style={{ marginTop: "6px" }}
-                onClick={() => onEditSong?.(songInfo)}
+                onClick={() => onEditSong?.(songInfo, "lyrics")}
               >
                 <EditIcon size={14} />
                 <span>Thêm lời bài hát</span>

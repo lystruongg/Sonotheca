@@ -4,6 +4,7 @@ import Tabs from "./components/Tabs";
 import Playlist from "./components/Playlist";
 import CollectionsView from "./components/CollectionsView";
 import FavoritesView from "./components/FavoritesView";
+import StatsView from "./components/StatsView";
 import SongInfo from "./components/SongInfo";
 import SongEditModal from "./components/SongEditModal";
 import Settings from "./components/Settings";
@@ -26,6 +27,16 @@ import {
   writeBlobToFileHandle,
   writeId3TagsToMp3,
 } from "./utils/id3";
+import { extractCoverPalette } from "./utils/colorPalette";
+import {
+  EMPTY_PLAY_STATS,
+  clearHistoryOnly,
+  mergePlayStats,
+  normalizePlayStats,
+  recordListenTick,
+  recordPlayStart,
+  removeHistoryItem,
+} from "./utils/listeningStats";
 
 const DEFAULT_FX = {
   themeId: "rose",
@@ -38,7 +49,51 @@ const DEFAULT_FX = {
   visualizerStyle: "bars",
   showTonearm: true,
   glowIntensity: 0.85,
+  dynamicCoverColor: false,
+  crossfadeSec: 0,
 };
+
+function isAudioFileCandidate(file) {
+  return Boolean(
+    file &&
+      (file.type?.startsWith("audio/") ||
+        /\.(mp3|wav|ogg|m4a|flac|aac|webm|opus)$/i.test(file.name || ""))
+  );
+}
+
+function isLrcSidecarFile(file) {
+  return Boolean(file && /\.lrc$/i.test(file.name || ""));
+}
+
+function normalizeKeyPart(str) {
+  return String(str || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function fileBasenameKey(name) {
+  return normalizeKeyPart(String(name || "").replace(/\.[^/.]+$/, ""));
+}
+
+async function collectDirectoryEntries(dirHandle, out = [], depth = 0) {
+  if (!dirHandle || depth > 5) return out;
+  for await (const handle of dirHandle.values()) {
+    if (handle.kind === "file") {
+      try {
+        const file = await handle.getFile();
+        if (isAudioFileCandidate(file) || isLrcSidecarFile(file)) {
+          out.push({ file, fileHandle: handle });
+        }
+      } catch {
+        // skip unreadable file
+      }
+    } else if (handle.kind === "directory") {
+      await collectDirectoryEntries(handle, out, depth + 1);
+    }
+  }
+  return out;
+}
 
 function parseFileMeta(fileName) {
   const cleanName = (fileName || "").replace(/\.[^/.]+$/, "").trim();
@@ -91,10 +146,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("playlist");
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [editingSong, setEditingSong] = useState(null);
+  const [editingSongTab, setEditingSongTab] = useState("info");
+  const openSongEditor = useCallback((song, tab = "info") => {
+    setEditingSongTab(tab);
+    setEditingSong(song);
+  }, []);
   const [playlist, setPlaylist] = useState([]);
   const [collections, setCollections] = useState([]);
   const [currentSongIndex, setCurrentSongIndex] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playRequestTick, setPlayRequestTick] = useState(0);
+  const autoPlayEnabledRef = useRef(false);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState("all");
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -135,6 +197,19 @@ export default function App() {
       return {};
     }
   });
+  const [playStats, setPlayStats] = useState(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("sonotheca_play_stats") || "{}");
+      return normalizePlayStats(parsed);
+    } catch {
+      return normalizePlayStats(EMPTY_PLAY_STATS);
+    }
+  });
+  const [importProgress, setImportProgress] = useState(null);
+  const [dynamicPalette, setDynamicPalette] = useState(null);
+  const folderInputRef = useRef(null);
+  const backupInputRef = useRef(null);
+  const lastCountedPlayRef = useRef({ id: null, at: 0 });
   const [fxSettings, setFxSettings] = useState(() => {
     try {
       const raw = JSON.parse(localStorage.getItem("sonotheca_fx") || "{}");
@@ -242,12 +317,12 @@ export default function App() {
     [showToast]
   );
 
-  // Persist & apply visual FX tokens + dark/light mode
+  // Persist & apply visual FX tokens + dark/light mode + optional Dynamic Cover Palette
   useEffect(() => {
     localStorage.setItem("sonotheca_fx", JSON.stringify(fxSettings));
     const root = document.documentElement;
 
-    const theme =
+    const baseTheme =
       fxSettings.themeId === "custom"
         ? hexToThemeTokens(fxSettings.customColor)
         : THEME_PRESETS.find((t) => t.id === fxSettings.themeId) || THEME_PRESETS[0];
@@ -255,20 +330,38 @@ export default function App() {
     const surface =
       SURFACE_PRESETS.find((s) => s.id === fxSettings.surfaceId) || SURFACE_PRESETS[0];
 
+    const activeAccent =
+      fxSettings.dynamicCoverColor && dynamicPalette
+        ? {
+            accent: dynamicPalette.accent,
+            bright: dynamicPalette.accentBright,
+            deep: dynamicPalette.accentDeep,
+            rgb: dynamicPalette.accentRgb,
+          }
+        : baseTheme;
+
     root.dataset.mode = surface.mode || "dark";
-    root.style.setProperty("--accent", theme.accent);
-    root.style.setProperty("--accent-bright", theme.bright);
-    root.style.setProperty("--accent-deep", theme.deep);
-    root.style.setProperty("--accent-rgb", theme.rgb);
-    root.style.setProperty("--accent-glow", `rgba(${theme.rgb}, 0.38)`);
-    root.style.setProperty("--accent-soft", `rgba(${theme.rgb}, 0.14)`);
+    root.style.setProperty("--accent", activeAccent.accent);
+    root.style.setProperty("--accent-bright", activeAccent.bright);
+    root.style.setProperty("--accent-deep", activeAccent.deep);
+    root.style.setProperty("--accent-rgb", activeAccent.rgb);
+    root.style.setProperty("--accent-glow", `rgba(${activeAccent.rgb}, 0.38)`);
+    root.style.setProperty("--accent-soft", `rgba(${activeAccent.rgb}, 0.14)`);
 
     root.style.setProperty("--bg-base", surface.base);
     root.style.setProperty("--bg-elevated", surface.elevated);
     root.style.setProperty("--bg-surface", surface.surface);
     root.style.setProperty("--orb-secondary-rgb", surface.orbSecondary);
     root.style.setProperty("--glow-intensity", String(fxSettings.glowIntensity));
-  }, [fxSettings]);
+  }, [fxSettings, dynamicPalette]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("sonotheca_play_stats", JSON.stringify(playStats));
+    } catch {
+      // ignore storage errors
+    }
+  }, [playStats]);
 
   useEffect(() => {
     localStorage.setItem("sonotheca_liked_songs", JSON.stringify(likedIds));
@@ -417,68 +510,136 @@ export default function App() {
 
   const handleAddEntries = useCallback(
     async (entries) => {
-      let valid = (entries || []).filter(
-        ({ file }) =>
-          file &&
-          (file.type.startsWith("audio/") ||
-            /\.(mp3|wav|ogg|m4a|flac|aac|webm)$/i.test(file.name))
-      );
+      const list = entries || [];
+      const audioEntries = list.filter(({ file }) => isAudioFileCandidate(file));
+      const lrcEntries = list.filter(({ file }) => isLrcSidecarFile(file));
 
-      if (valid.length === 0) {
-        showToast("Vui lòng chọn tệp âm thanh hợp lệ (MP3, WAV, FLAC, M4A...)");
+      if (audioEntries.length === 0) {
+        showToast("Vui lòng chọn tệp âm thanh hợp lệ (MP3, WAV, FLAC, M4A, OGG...)");
         return;
       }
 
-      if (valid.length > 15) {
-        showToast("Chỉ tải tối đa 15 bài mỗi lần. Đang thêm 15 bài đầu tiên.");
-        valid = valid.slice(0, 15);
+      // Index any sidecar .lrc files by basename so matching tracks auto-receive synced lyrics!
+      const sidecarLrcMap = new Map();
+      for (const { file } of lrcEntries) {
+        try {
+          const text = (await file.text()).replace(/^\uFEFF/, "").trim();
+          if (text) sidecarLrcMap.set(fileBasenameKey(file.name), text);
+        } catch {
+          // ignore unreadable .lrc
+        }
       }
 
       const db = await getMusicDb();
+      const existingRecords = await db.getAll("songs");
+
+      // Multi-layer deduplication fingerprint sets (filename+size AND title+artist+duration)
+      const fileFingerprints = new Set();
+      const metaFingerprints = new Set();
+      for (const rec of existingRecords) {
+        const size = rec.file?.size || rec.size || 0;
+        fileFingerprints.add(`${normalizeKeyPart(rec.name)}::${size}`);
+        const t = normalizeKeyPart(rec.metadata?.title || fileBasenameKey(rec.name));
+        const a = normalizeKeyPart(rec.metadata?.artist || "");
+        const d = Math.round((rec.metadata?.duration || 0) / 2);
+        if (t) metaFingerprints.add(`${t}::${a}::${d}`);
+      }
+
       const baseTime = Date.now();
+      let addedCount = 0;
+      let skippedDupes = 0;
+      let coverCount = 0;
+      let lyricsCount = 0;
 
-      for (let i = 0; i < valid.length; i++) {
-        const { file, fileHandle } = valid[i];
-        const parsed = parseFileMeta(file.name);
-        const [duration, id3] = await Promise.all([
-          readAudioDuration(file),
-          isMp3File(file) ? readId3Tags(file) : Promise.resolve({}),
-        ]);
-        const normalizedDate = parseReleaseDate(id3.releaseDate || id3.year || "");
-        const artists = id3.artists?.length ? id3.artists : parsed.artists;
-        const albums = id3.albums?.length ? id3.albums : [];
-        const genres = id3.genres?.length ? id3.genres : [];
+      setImportProgress({ current: 0, total: audioEntries.length, fileName: "" });
 
-        await db.put("songs", {
-          id: crypto.randomUUID(),
-          name: file.name,
-          addedAt: baseTime + i,
-          file,
-          fileHandle: fileHandle || null,
-          metadata: {
-            title: id3.title || parsed.title,
-            artists,
-            artist: artists.length ? artists.join(", ") : "Nghệ sĩ chưa rõ",
-            albums,
-            album: albums.join(", "),
-            releaseType: id3.releaseType || "",
-            releaseDate: normalizedDate.iso,
-            year: normalizedDate.year,
-            genres,
-            genre: genres.join(", "),
-            lyrics: id3.lyrics || "",
-            picture: id3.picture || null,
-            duration,
-          },
-        });
+      try {
+        for (let i = 0; i < audioEntries.length; i++) {
+          const { file, fileHandle } = audioEntries[i];
+          setImportProgress({
+            current: i + 1,
+            total: audioEntries.length,
+            fileName: file.name,
+          });
+
+          const fileFp = `${normalizeKeyPart(file.name)}::${file.size || 0}`;
+          if (fileFingerprints.has(fileFp)) {
+            skippedDupes += 1;
+            continue;
+          }
+
+          const parsed = parseFileMeta(file.name);
+          const [duration, id3] = await Promise.all([
+            readAudioDuration(file),
+            isMp3File(file) ? readId3Tags(file) : Promise.resolve({}),
+          ]);
+
+          const finalTitle = id3.title || parsed.title;
+          const artists = id3.artists?.length ? id3.artists : parsed.artists;
+          const finalArtist = artists.length ? artists.join(", ") : "Nghệ sĩ chưa rõ";
+          const metaFp = `${normalizeKeyPart(finalTitle)}::${normalizeKeyPart(finalArtist)}::${Math.round(
+            (duration || 0) / 2
+          )}`;
+
+          if (metaFingerprints.has(metaFp)) {
+            skippedDupes += 1;
+            continue;
+          }
+
+          fileFingerprints.add(fileFp);
+          metaFingerprints.add(metaFp);
+
+          const normalizedDate = parseReleaseDate(id3.releaseDate || id3.year || "");
+          const albums = id3.albums?.length ? id3.albums : [];
+          const genres = id3.genres?.length ? id3.genres : [];
+          const sidecarLyrics = sidecarLrcMap.get(fileBasenameKey(file.name)) || "";
+          const finalLyrics = id3.lyrics || sidecarLyrics || "";
+
+          if (id3.picture) coverCount += 1;
+          if (finalLyrics) lyricsCount += 1;
+
+          await db.put("songs", {
+            id: crypto.randomUUID(),
+            name: file.name,
+            addedAt: baseTime + i,
+            file,
+            fileHandle: fileHandle || null,
+            metadata: {
+              title: finalTitle,
+              artists,
+              artist: finalArtist,
+              albums,
+              album: albums.join(", "),
+              releaseType: id3.releaseType || "",
+              releaseDate: normalizedDate.iso,
+              year: normalizedDate.year,
+              genres,
+              genre: genres.join(", "),
+              lyrics: finalLyrics,
+              picture: id3.picture || null,
+              duration,
+            },
+          });
+          addedCount += 1;
+        }
+      } finally {
+        setImportProgress(null);
       }
 
       const allSongs = await db.getAll("songs");
       const updated = mapDbSongs(allSongs);
       setPlaylist(updated);
-
       setCurrentSongIndex((prev) => (prev === null && updated.length > 0 ? 0 : prev));
-      showToast(`Đã thêm ${valid.length} bài hát vào thư viện`);
+
+      if (addedCount === 0 && skippedDupes > 0) {
+        showToast(`Tất cả ${skippedDupes} tệp đã có sẵn trong thư viện — tự động bỏ qua trùng.`);
+      } else {
+        const parts = [`Đã thêm ${addedCount} bài`];
+        if (skippedDupes > 0) parts.push(`bỏ qua ${skippedDupes} bài trùng`);
+        if (coverCount > 0) parts.push(`${coverCount} ảnh bìa`);
+        if (lyricsCount > 0) parts.push(`${lyricsCount} lời bài hát`);
+        showToast(parts.join(" • "), "success");
+      }
     },
     [mapDbSongs, showToast]
   );
@@ -490,9 +651,10 @@ export default function App() {
           multiple: true,
           types: [
             {
-              description: "Tệp âm thanh (MP3, WAV, FLAC, M4A, OGG)",
+              description: "Tệp âm thanh & lời .LRC (MP3, WAV, FLAC, M4A, OGG, LRC)",
               accept: {
-                "audio/*": [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".webm"],
+                "audio/*": [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".webm", ".opus"],
+                "text/plain": [".lrc"],
               },
             },
           ],
@@ -512,6 +674,36 @@ export default function App() {
     fileInputRef.current?.click();
   }, [handleAddEntries]);
 
+  // Folder Import (recursively scans nested folders & pairs .lrc sidecar files!)
+  const handleTriggerFolderUpload = useCallback(async () => {
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const dirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+        const entries = await collectDirectoryEntries(dirHandle);
+        if (entries.length === 0) {
+          showToast("Không tìm thấy tệp âm thanh nào trong thư mục đã chọn.");
+          return;
+        }
+        await handleAddEntries(entries);
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        // Fallback to read-only directory picker or webkitdirectory input
+        try {
+          const dirHandle = await window.showDirectoryPicker();
+          const entries = await collectDirectoryEntries(dirHandle);
+          if (entries.length > 0) {
+            await handleAddEntries(entries);
+            return;
+          }
+        } catch (err2) {
+          if (err2?.name === "AbortError") return;
+        }
+      }
+    }
+    folderInputRef.current?.click();
+  }, [handleAddEntries, showToast]);
+
   const handleFileChange = async (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
@@ -527,8 +719,10 @@ export default function App() {
           for (const item of items) {
             if (item.kind !== "file") continue;
             const handle = await item.getAsFileSystemHandle();
-            if (handle && handle.kind === "file") {
+            if (handle?.kind === "file") {
               entries.push({ file: await handle.getFile(), fileHandle: handle });
+            } else if (handle?.kind === "directory") {
+              await collectDirectoryEntries(handle, entries);
             }
           }
           if (entries.length > 0) {
@@ -1147,18 +1341,25 @@ export default function App() {
       if (!targetId) return;
       const idx = playlist.findIndex((s) => s.id === targetId);
       setUpNextIds((prev) => prev.filter((_, i) => i !== queueIdx));
-      if (idx !== -1) setCurrentSongIndex(idx);
+      if (idx !== -1) {
+        autoPlayEnabledRef.current = true;
+        setCurrentSongIndex(idx);
+        setPlayRequestTick((t) => t + 1);
+      }
     },
     [upNextIds, playlist]
   );
 
-  const handlePlaySong = (index) => {
+  const handlePlaySong = useCallback((index) => {
+    autoPlayEnabledRef.current = true;
     setCurrentSongIndex(index);
-  };
+    setPlayRequestTick((t) => t + 1);
+  }, []);
 
   const nextSong = useCallback(
     (isAutoEnd = false) => {
       if (playlist.length === 0) return;
+      autoPlayEnabledRef.current = true;
       // Play queued tracks first!
       if (upNextIds.length > 0) {
         const [nextId, ...rest] = upNextIds;
@@ -1166,6 +1367,7 @@ export default function App() {
         setUpNextIds(rest);
         if (idx !== -1) {
           setCurrentSongIndex(idx);
+          setPlayRequestTick((t) => t + 1);
           return;
         }
       }
@@ -1180,24 +1382,29 @@ export default function App() {
           randIndex = Math.floor(Math.random() * playlist.length);
         }
         setCurrentSongIndex(randIndex);
+        setPlayRequestTick((t) => t + 1);
         return;
       }
       setCurrentSongIndex((prev) => ((prev ?? -1) + 1) % playlist.length);
+      setPlayRequestTick((t) => t + 1);
     },
     [playlist, upNextIds, repeatMode, shuffle, currentSongIndex]
   );
 
   const prevSong = useCallback(() => {
     if (playlist.length === 0) return;
+    autoPlayEnabledRef.current = true;
     if (shuffle && playlist.length > 1) {
       let randIndex = currentSongIndex;
       while (randIndex === currentSongIndex) {
         randIndex = Math.floor(Math.random() * playlist.length);
       }
       setCurrentSongIndex(randIndex);
+      setPlayRequestTick((t) => t + 1);
       return;
     }
     setCurrentSongIndex((prev) => ((prev ?? 0) - 1 + playlist.length) % playlist.length);
+    setPlayRequestTick((t) => t + 1);
   }, [playlist.length, shuffle, currentSongIndex]);
 
   const toggleLike = useCallback((songId) => {
@@ -1221,8 +1428,263 @@ export default function App() {
     setActiveTab("playlist");
   }, []);
 
+  // Scan & remove duplicate tracks in existing library (keeps the copy with richest metadata)
+  const handleScanRemoveDuplicates = useCallback(() => {
+    if (playlist.length < 2) {
+      showToast("Không phát hiện bài hát trùng lặp nào trong thư viện.");
+      return;
+    }
+    const scoreSong = (s) =>
+      (s.fileHandle ? 4 : 0) +
+      (s.metadata?.picture ? 3 : 0) +
+      (s.metadata?.lyrics ? 3 : 0) +
+      (s.metadata?.albums?.length ? 2 : 0) +
+      (s.metadata?.artists?.length ? 2 : 0);
+
+    const groups = new Map();
+    for (const s of playlist) {
+      const fpFile = `f::${normalizeKeyPart(s.name)}::${s.size || 0}`;
+      const titleKey = normalizeKeyPart(s.metadata?.title || fileBasenameKey(s.name));
+      const artistKey = normalizeKeyPart(s.metadata?.artist || "");
+      const durBucket = Math.round((s.metadata?.duration || 0) / 2);
+      const fpMeta = titleKey ? `m::${titleKey}::${artistKey}::${durBucket}` : fpFile;
+
+      const key = groups.has(fpFile) ? fpFile : groups.has(fpMeta) ? fpMeta : fpMeta;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(s);
+    }
+
+    const dupIds = [];
+    const dupNames = [];
+    for (const items of groups.values()) {
+      if (items.length <= 1) continue;
+      const sorted = [...items].sort((a, b) => scoreSong(b) - scoreSong(a));
+      for (let i = 1; i < sorted.length; i++) {
+        dupIds.push(sorted[i].id);
+        dupNames.push(sorted[i].metadata?.title || sorted[i].name);
+      }
+    }
+
+    if (dupIds.length === 0) {
+      showToast("Thư viện sạch sẽ — không tìm thấy bài hát trùng lặp nào!", "success");
+      return;
+    }
+
+    openConfirm({
+      title: `Dọn sạch ${dupIds.length} bài hát trùng lặp?`,
+      message:
+        "Sonotheca sẽ giữ lại bản có đầy đủ ảnh bìa, lời bài hát & thẻ nhất, và gỡ các bản sao bị trùng khỏi thư viện.",
+      items: dupNames,
+      confirmLabel: `Xóa ${dupIds.length} bản trùng`,
+      danger: true,
+      onConfirm: async () => {
+        await executeDeleteSongs(dupIds);
+        closeConfirm();
+      },
+    });
+  }, [playlist, openConfirm, closeConfirm, executeDeleteSongs, showToast]);
+
+  // Export .sonotheca.json backup (collections, custom order, favorites, artist profiles, play stats, FX)
+  const handleExportBackup = useCallback(() => {
+    const songLookup = new Map(playlist.map((s) => [s.id, s]));
+    const payload = {
+      app: "Sonotheca",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      fxSettings,
+      artistProfiles,
+      playStats,
+      likedSongs: likedIds
+        .map((id) => {
+          const s = songLookup.get(id);
+          return s ? { id: s.id, name: s.name, title: s.metadata?.title || "", artist: s.metadata?.artist || "" } : null;
+        })
+        .filter(Boolean),
+      collections: collections.map((col) => ({
+        ...col,
+        songRefs: (col.songIds || [])
+          .map((id) => {
+            const s = songLookup.get(id);
+            return s ? { id: s.id, name: s.name, title: s.metadata?.title || "", artist: s.metadata?.artist || "" } : null;
+          })
+          .filter(Boolean),
+      })),
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sonotheca-backup-${new Date().toISOString().slice(0, 10)}.sonotheca.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast("Đã xuất tệp sao lưu .sonotheca.json thành công!", "success");
+  }, [playlist, fxSettings, artistProfiles, playStats, likedIds, collections, showToast]);
+
+  // Import .sonotheca.json backup (smart cross-device matching by ID, filename or title+artist)
+  const handleImportBackupFile = useCallback(
+    async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!data || data.app !== "Sonotheca") {
+          showToast("Tệp sao lưu không hợp lệ (cần tệp .sonotheca.json).");
+          return;
+        }
+
+        const resolveSongId = (ref) => {
+          if (!ref) return null;
+          if (typeof ref === "string") {
+            return playlist.some((s) => s.id === ref) ? ref : null;
+          }
+          const byId = playlist.find((s) => s.id === ref.id);
+          if (byId) return byId.id;
+          const byName = ref.name
+            ? playlist.find((s) => normalizeKeyPart(s.name) === normalizeKeyPart(ref.name))
+            : null;
+          if (byName) return byName.id;
+          const byMeta = ref.title
+            ? playlist.find(
+                (s) =>
+                  normalizeKeyPart(s.metadata?.title) === normalizeKeyPart(ref.title) &&
+                  (!ref.artist || normalizeKeyPart(s.metadata?.artist) === normalizeKeyPart(ref.artist))
+              )
+            : null;
+          return byMeta?.id || null;
+        };
+
+        if (data.fxSettings) {
+          setFxSettings((prev) => ({ ...prev, ...data.fxSettings }));
+        }
+        if (data.artistProfiles && typeof data.artistProfiles === "object") {
+          setArtistProfiles((prev) => ({ ...prev, ...data.artistProfiles }));
+        }
+        if (data.playStats && typeof data.playStats === "object") {
+          setPlayStats((prev) => mergePlayStats(prev, data.playStats));
+        }
+        if (Array.isArray(data.likedSongs)) {
+          const matchedLikes = data.likedSongs.map(resolveSongId).filter(Boolean);
+          if (matchedLikes.length > 0) {
+            setLikedIds((prev) => [...new Set([...prev, ...matchedLikes])]);
+          }
+        }
+        if (Array.isArray(data.collections) && data.collections.length > 0) {
+          const db = await getMusicDb();
+          for (const col of data.collections) {
+            const refs = Array.isArray(col.songRefs) ? col.songRefs : col.songIds || [];
+            const resolvedIds = [...new Set(refs.map(resolveSongId).filter(Boolean))];
+            const cleanCol = {
+              id: col.id || crypto.randomUUID(),
+              name: col.name || "Bộ sưu tập",
+              type: col.type || "playlist",
+              artist: col.artist || "",
+              releaseDate: col.releaseDate || "",
+              description: col.description || "",
+              cover: col.cover || null,
+              songIds: resolvedIds,
+              createdAt: col.createdAt || Date.now(),
+            };
+            await db.put("collections", cleanCol);
+          }
+          const allCols = await db.getAll("collections");
+          setCollections(allCols.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+        }
+
+        showToast("Đã khôi phục dữ liệu từ bản sao lưu Sonotheca!", "success");
+      } catch {
+        showToast("Không thể đọc tệp sao lưu .sonotheca.json.");
+      }
+    },
+    [playlist, showToast]
+  );
+
   const currentSong = currentSongIndex !== null ? playlist[currentSongIndex] : null;
   const isCurrentLiked = currentSong ? likedIds.includes(currentSong.id) : false;
+
+  // Dynamic Cover Color extraction whenever current track or setting changes
+  useEffect(() => {
+    let active = true;
+    if (!fxSettings.dynamicCoverColor || !currentSong?.metadata?.picture) {
+      setDynamicPalette(null);
+      return;
+    }
+    extractCoverPalette(currentSong.metadata.picture).then((pal) => {
+      if (active) setDynamicPalette(pal);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fxSettings.dynamicCoverColor, currentSong?.metadata?.picture]);
+
+  // Listening Stats & History v2 tracker: log play events, daily/hourly rhythm & session duration
+  useEffect(() => {
+    if (!isPlaying || !currentSong?.id) return;
+    const now = Date.now();
+    if (
+      lastCountedPlayRef.current.id !== currentSong.id ||
+      now - lastCountedPlayRef.current.at > 45000
+    ) {
+      lastCountedPlayRef.current = { id: currentSong.id, at: now };
+      setPlayStats((prev) => recordPlayStart(prev, currentSong, now));
+    }
+  }, [isPlaying, currentSong]);
+
+  useEffect(() => {
+    if (!isPlaying || !currentSong?.id) return;
+    const timer = setInterval(() => {
+      setPlayStats((prev) => recordListenTick(prev, currentSong, 5, Date.now()));
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isPlaying, currentSong]);
+
+  const handleRemoveHistoryItem = useCallback((historyId) => {
+    setPlayStats((prev) => removeHistoryItem(prev, historyId));
+  }, []);
+
+  const handleRequestClearHistory = useCallback(() => {
+    openConfirm({
+      title: "Xóa toàn bộ lịch sử nghe?",
+      message:
+        "Các mốc thời gian phát gần đây sẽ được dọn sạch, nhưng tổng số lượt nghe và bảng xếp hạng bài hát vẫn được giữ lại.",
+      confirmLabel: "Xóa lịch sử",
+      danger: true,
+      onConfirm: () => {
+        setPlayStats((prev) => clearHistoryOnly(prev));
+        closeConfirm();
+        showToast("Đã xóa lịch sử nghe nhạc");
+      },
+    });
+  }, [openConfirm, closeConfirm, showToast]);
+
+  const handleRequestResetStats = useCallback(() => {
+    openConfirm({
+      title: "Đặt lại toàn bộ thống kê nghe?",
+      message:
+        "Toàn bộ lượt phát, thời gian nghe, chuỗi ngày và lịch sử nghe sẽ trở về 0. Bài hát và bộ sưu tập của bạn không bị ảnh hưởng.",
+      confirmLabel: "Đặt lại thống kê",
+      danger: true,
+      onConfirm: () => {
+        setPlayStats(normalizePlayStats(EMPTY_PLAY_STATS));
+        closeConfirm();
+        showToast("Đã đặt lại toàn bộ thống kê nghe");
+      },
+    });
+  }, [openConfirm, closeConfirm, showToast]);
+
+  const handlePlaySongSequence = useCallback((indices) => {
+    const valid = (indices || []).filter((i) => i >= 0 && i < playlist.length);
+    if (valid.length === 0) return;
+    autoPlayEnabledRef.current = true;
+    setShuffle(false);
+    setCurrentSongIndex(valid[0]);
+    setPlayRequestTick((t) => t + 1);
+    setUpNextIds(valid.slice(1).map((i) => playlist[i].id));
+  }, [playlist]);
   const nextAutoSong =
     playlist.length > 1 && currentSongIndex !== null
       ? playlist[(currentSongIndex + 1) % playlist.length]
@@ -1255,9 +1717,9 @@ export default function App() {
             <div className="dropzone__icon" style={{ width: 62, height: 62, borderRadius: 20 }}>
               <UploadIcon size={28} />
             </div>
-            <h2 style={{ fontSize: "20px", fontWeight: 800 }}>Thả tệp âm thanh vào Sonotheca</h2>
+            <h2 style={{ fontSize: "20px", fontWeight: 800 }}>Thả tệp hoặc thư mục nhạc vào Sonotheca</h2>
             <p style={{ fontSize: "13.5px", opacity: 0.78 }}>
-              Hỗ trợ MP3, WAV, FLAC, M4A, OGG
+              Hỗ trợ MP3, WAV, FLAC, M4A, OGG & tự ghép tệp lời .LRC • Tự động lọc bài trùng
             </p>
           </div>
         </div>
@@ -1266,9 +1728,25 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="audio/*"
+        accept="audio/*,.lrc"
         multiple
         onChange={handleFileChange}
+        style={{ display: "none" }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        webkitdirectory=""
+        directory=""
+        multiple
+        onChange={handleFileChange}
+        style={{ display: "none" }}
+      />
+      <input
+        ref={backupInputRef}
+        type="file"
+        accept=".json,.sonotheca.json,application/json"
+        onChange={handleImportBackupFile}
         style={{ display: "none" }}
       />
 
@@ -1282,7 +1760,33 @@ export default function App() {
         collectionCount={collections.length}
         likedCount={likedIds.length}
         onTriggerUpload={handleTriggerUpload}
+        onTriggerFolderUpload={handleTriggerFolderUpload}
       />
+
+      {/* Live Bulk Import Progress Pill */}
+      {importProgress && (
+        <div className="import-progress-pill" role="status" aria-live="polite">
+          <div className="import-progress-pill__top">
+            <span>
+              Đang nhập nhạc ({importProgress.current}/{importProgress.total})
+            </span>
+            <span style={{ opacity: 0.75, fontVariantNumeric: "tabular-nums" }}>
+              {Math.round((importProgress.current / Math.max(1, importProgress.total)) * 100)}%
+            </span>
+          </div>
+          <div className="import-progress-pill__name">{importProgress.fileName}</div>
+          <div className="import-progress-pill__bar">
+            <span
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.round((importProgress.current / Math.max(1, importProgress.total)) * 100)
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* 100% Internal Toast Notification Stack */}
       {toasts.length > 0 && (
@@ -1321,7 +1825,7 @@ export default function App() {
               setNowPlayingOpen(false);
               handleJumpFilterLibrary(kw);
             }}
-            onEditSong={(song) => setEditingSong(song)}
+            onEditSong={(song, tab = "info") => openSongEditor(song, tab)}
             onSeekTo={(sec) => seekRef.current?.(sec)}
             analyserRef={analyserRef}
             vinylStyle={fxSettings.vinylStyle}
@@ -1339,7 +1843,7 @@ export default function App() {
                 setSearchQuery={setLibrarySearchQuery}
                 handlePlaySong={handlePlaySong}
                 onQueuePlayNext={handleQueuePlayNext}
-                onEditSong={(song) => setEditingSong(song)}
+                onEditSong={(song, tab = "info") => openSongEditor(song, tab)}
                 onReorderPlaylist={handleReorderPlaylist}
                 onRequestDeleteSongs={handleRequestDeleteSongs}
                 onRequestClearPlaylist={handleRequestClearPlaylist}
@@ -1366,9 +1870,9 @@ export default function App() {
                 onPlaySong={handlePlaySong}
                 onPlayShuffleSong={(idx) => {
                   setShuffle(true);
-                  setCurrentSongIndex(idx);
+                  handlePlaySong(idx);
                 }}
-                onEditSong={(song) => setEditingSong(song)}
+                onEditSong={(song, tab = "info") => openSongEditor(song, tab)}
                 onSaveArtistInfo={handleSaveArtistInfo}
                 onSaveCollection={handleSaveCollection}
                 onDeleteCollection={handleRequestDeleteCollection}
@@ -1381,15 +1885,34 @@ export default function App() {
               <FavoritesView
                 playlist={playlist}
                 likedIds={likedIds}
+                playStats={playStats}
                 currentSongIndex={currentSongIndex}
                 isPlaying={isPlaying}
                 onPlaySong={handlePlaySong}
                 onPlayShuffleSong={(idx) => {
                   setShuffle(true);
-                  setCurrentSongIndex(idx);
+                  handlePlaySong(idx);
                 }}
                 toggleLike={toggleLike}
-                onEditSong={(song) => setEditingSong(song)}
+                onEditSong={(song, tab = "info") => openSongEditor(song, tab)}
+                onGoToLibrary={() => setActiveTab("playlist")}
+                onOpenStats={() => setActiveTab("stats")}
+              />
+            )}
+
+            {activeTab === "stats" && (
+              <StatsView
+                playlist={playlist}
+                playStats={playStats}
+                artistProfiles={artistProfiles}
+                currentSongIndex={currentSongIndex}
+                isPlaying={isPlaying}
+                onPlaySong={handlePlaySong}
+                onPlaySequence={handlePlaySongSequence}
+                onFilterByArtist={(artistName) => handleJumpFilterLibrary(artistName)}
+                onRemoveHistoryItem={handleRemoveHistoryItem}
+                onClearHistory={handleRequestClearHistory}
+                onResetStats={handleRequestResetStats}
                 onGoToLibrary={() => setActiveTab("playlist")}
               />
             )}
@@ -1409,17 +1932,22 @@ export default function App() {
                 songCount={playlist.length}
                 totalBytes={playlist.reduce((sum, s) => sum + (s.size || 0), 0)}
                 onClearPlaylist={() => handleRequestClearPlaylist()}
+                onScanRemoveDuplicates={handleScanRemoveDuplicates}
+                onExportBackup={handleExportBackup}
+                onTriggerImportBackup={() => backupInputRef.current?.click()}
               />
             )}
           </>
         )}
       </main>
 
-      {/* Reusable Song Metadata & Lyrics Editor Modal (works from Playlist, Album, Favorites & Now Playing!) */}
+      {/* Reusable Song Metadata & Spacious Lyrics Studio Modal */}
       <SongEditModal
         song={editingSong}
+        initialTab={editingSongTab}
         suggestions={suggestions}
         currentTime={liveTime}
+        duration={liveDuration}
         onSaveMetadata={handleSaveSongMetadata}
         onDownloadTagged={handleDownloadTaggedMp3}
         onClose={() => setEditingSong(null)}
@@ -1431,6 +1959,8 @@ export default function App() {
         prevSong={prevSong}
         isPlaying={isPlaying}
         setIsPlaying={setIsPlaying}
+        autoPlayEnabledRef={autoPlayEnabledRef}
+        playRequestTick={playRequestTick}
         shuffle={shuffle}
         setShuffle={setShuffle}
         repeatMode={repeatMode}
@@ -1440,7 +1970,15 @@ export default function App() {
         onToggleLike={() => currentSong && toggleLike(currentSong.id)}
         onOpenNowPlaying={() => currentSong && setNowPlayingOpen((o) => !o)}
         isNowPlayingOpen={nowPlayingOpen}
-        onEditCurrentSong={(song) => setEditingSong(song)}
+        onFocusSearch={() => {
+          setNowPlayingOpen(false);
+          setActiveTab("playlist");
+          requestAnimationFrame(() => {
+            document.querySelector(".search-box__input")?.focus();
+          });
+        }}
+        crossfadeSec={fxSettings.crossfadeSec || 0}
+        onEditCurrentSong={(song) => openSongEditor(song, "info")}
         nextUpTitle={nextUpTitle}
         onTimeSync={handleTimeSync}
         seekRef={seekRef}

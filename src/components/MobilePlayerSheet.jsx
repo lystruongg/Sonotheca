@@ -189,7 +189,7 @@ export default function MobilePlayerSheet({
       {/* Single Center Stage: Clean Vinyl Turntable OR Dedicated Lyrics View (Never overlapping the disc!) */}
       <div className="mobile-sheet-body">
         {!lyricsOnVinyl ? (
-          <div className="mobile-sheet-vinyl-wrap" style={{ flexDirection: "column", gap: "14px" }}>
+          <div className="mobile-sheet-vinyl-wrap">
             <div className="turntable-deck mobile-turntable">
               <div className={`vinyl-glow ${isPlaying ? "vinyl-glow--playing" : ""}`} />
               <div className="vinyl-platter">

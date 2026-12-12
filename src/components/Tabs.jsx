@@ -1,4 +1,6 @@
 import {
+  ChartBarIcon,
+  FolderPlusIcon,
   HeartIcon,
   LayersIcon,
   PlaylistIcon,
@@ -14,11 +16,13 @@ export default function Tabs({
   collectionCount = 0,
   likedCount = 0,
   onTriggerUpload,
+  onTriggerFolderUpload,
 }) {
   const tabs = [
     { key: "playlist", label: "Thư viện", icon: PlaylistIcon, badge: songCount },
     { key: "collections", label: "Bộ sưu tập", icon: LayersIcon, badge: collectionCount },
     { key: "favorites", label: "Yêu thích", icon: HeartIcon, badge: likedCount },
+    { key: "stats", label: "Thống kê", icon: ChartBarIcon },
     { key: "settings", label: "Cài đặt", icon: SettingsIcon },
   ];
 
@@ -64,15 +68,28 @@ export default function Tabs({
           })}
         </nav>
 
-        <button
-          type="button"
-          className="header-upload-btn"
-          onClick={onTriggerUpload}
-          title="Thêm tệp âm thanh vào thư viện"
-        >
-          <UploadIcon size={16} />
-          <span>Thêm nhạc</span>
-        </button>
+        <div className="header-upload-group">
+          {onTriggerFolderUpload && (
+            <button
+              type="button"
+              className="header-folder-btn"
+              onClick={onTriggerFolderUpload}
+              title="Nhập cả thư mục nhạc (tự lọc trùng & tự ghép tệp .lrc)"
+              aria-label="Nhập cả thư mục nhạc"
+            >
+              <FolderPlusIcon size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="header-upload-btn"
+            onClick={onTriggerUpload}
+            title="Thêm tệp âm thanh vào thư viện (không giới hạn số lượng, tự lọc trùng)"
+          >
+            <UploadIcon size={16} />
+            <span>Thêm nhạc</span>
+          </button>
+        </div>
       </div>
     </header>
   );

@@ -59,3 +59,20 @@ export function formatLrcTimestamp(seconds) {
     .padStart(2, "0");
   return `[${mins}:${secs}.${hundredths}]`;
 }
+
+/**
+ * Shifts every [mm:ss.xx] timestamp in an LRC text by deltaSeconds (clamped >= 0).
+ */
+export function shiftLrcTimestamps(rawText, deltaSeconds) {
+  if (!rawText || !deltaSeconds) return rawText || "";
+  return String(rawText).replace(
+    /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g,
+    (_match, mStr, sStr, fStr) => {
+      const mins = Number(mStr);
+      const secs = Number(sStr);
+      const frac = fStr ? Number(fStr.padEnd(3, "0")) / 1000 : 0;
+      const total = Math.max(0, mins * 60 + secs + frac + deltaSeconds);
+      return formatLrcTimestamp(total);
+    }
+  );
+}

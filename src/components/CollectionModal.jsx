@@ -250,7 +250,6 @@ export default function CollectionModal({
               onChange={setDay}
               options={DAY_OPTIONS}
               placeholder="Ngày (tùy chọn)"
-              disabled={!month}
               ariaLabel="Ngày phát hành"
             />
 

@@ -122,6 +122,20 @@ export function formatLrcTimestamp(seconds) {
   return `[${mins}:${secs}.${hundredths}]`;
 }
 
+export function shiftLrcTimestamps(rawText, deltaSeconds) {
+  if (!rawText || !deltaSeconds) return rawText || "";
+  return String(rawText).replace(
+    /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g,
+    (_match, mStr, sStr, fStr) => {
+      const mins = Number(mStr);
+      const secs = Number(sStr);
+      const frac = fStr ? Number(fStr.padEnd(3, "0")) / 1000 : 0;
+      const total = Math.max(0, mins * 60 + secs + frac + deltaSeconds);
+      return formatLrcTimestamp(total);
+    }
+  );
+}
+
 /**
  * Copies a picked file (audio or cover image) into persistent app document storage
  * so it remains playable/visible across Expo restarts.
@@ -139,5 +153,29 @@ export async function persistPickedUri(sourceUri, folderName, extension = "mp3")
     return dest.uri;
   } catch {
     return sourceUri;
+  }
+}
+
+/**
+ * Downloads a remote image URL (e.g., iTunes cover art) into persistent local storage
+ * so it stays offline-ready and can be embedded into .mp3 ID3v2.3 tags.
+ */
+export async function persistRemoteImageToDisk(imageUrl, folderName = "sonotheca_covers") {
+  if (!imageUrl) return null;
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok) return imageUrl;
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 100) return imageUrl;
+    const dir = new Directory(Paths.document, folderName);
+    if (!dir.exists) {
+      dir.create({ idempotent: true, intermediates: true });
+    }
+    const dest = new File(dir, `${makeId()}.jpg`);
+    dest.write(bytes);
+    return dest.uri;
+  } catch {
+    return imageUrl;
   }
 }

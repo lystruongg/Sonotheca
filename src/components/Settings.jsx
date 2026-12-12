@@ -1,4 +1,4 @@
-import { ClockIcon, DownloadIcon, SmartphoneIcon, SparklesIcon, TrashIcon } from "./Icons";
+import { ClockIcon, DownloadIcon, SmartphoneIcon, SparklesIcon, TrashIcon, UploadIcon } from "./Icons";
 import {
   BG_EFFECT_OPTIONS,
   DOCK_COVER_STYLE_OPTIONS,
@@ -11,6 +11,7 @@ import {
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 const SLEEP_OPTIONS = [0, 15, 30, 45, 60];
+const CROSSFADE_OPTIONS = [0, 2, 4, 6];
 
 function formatBytes(bytes) {
   if (!bytes) return "0 MB";
@@ -32,6 +33,9 @@ export default function Settings({
   songCount = 0,
   totalBytes = 0,
   onClearPlaylist,
+  onScanRemoveDuplicates,
+  onExportBackup,
+  onTriggerImportBackup,
 }) {
   const glowPct = Math.round((fxSettings.glowIntensity / 1.4) * 100);
   const activeSleepMin = sleepRemainingSec ? Math.ceil(sleepRemainingSec / 60) : 0;
@@ -97,6 +101,24 @@ export default function Settings({
               }
               aria-label="Chọn màu chủ đạo tùy chỉnh"
             />
+          </div>
+
+          <div className="setting-row" style={{ marginTop: "6px" }}>
+            <div>
+              <div className="setting-row__title">Đổi màu chủ đạo theo ảnh bìa (Dynamic Palette)</div>
+              <div className="setting-row__sub">
+                Tự động trích xuất tông màu nổi bật từ ảnh bìa bài hát đang phát để hòa quyện toàn giao diện
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(fxSettings.dynamicCoverColor)}
+              className={`toggle-switch ${fxSettings.dynamicCoverColor ? "toggle-switch--on" : ""}`}
+              onClick={() => updateFx({ dynamicCoverColor: !fxSettings.dynamicCoverColor })}
+            >
+              <span className="toggle-switch__thumb" />
+            </button>
           </div>
         </div>
 
@@ -350,6 +372,29 @@ export default function Settings({
             </div>
           </div>
 
+          <div className="setting-row">
+            <div>
+              <div className="setting-row__title">Chuyển bài mượt (Crossfade)</div>
+              <div className="setting-row__sub">
+                {fxSettings.crossfadeSec > 0
+                  ? `Nhỏ dần cuối bài & lớn dần đầu bài trong ${fxSettings.crossfadeSec} giây`
+                  : "Chuyển thẳng giữa các bài hát"}
+              </div>
+            </div>
+            <div className="speed-pills">
+              {CROSSFADE_OPTIONS.map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  className={`speed-pill ${(fxSettings.crossfadeSec || 0) === sec ? "speed-pill--active" : ""}`}
+                  onClick={() => updateFx({ crossfadeSec: sec })}
+                >
+                  {sec === 0 ? "Tắt" : `${sec}s`}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="shortcut-list" style={{ paddingTop: "10px", borderTop: "1px solid var(--border-subtle)" }}>
             <div className="shortcut-item">
               <span>Phát / Tạm dừng</span>
@@ -360,16 +405,24 @@ export default function Settings({
               <span className="kbd">← / →</span>
             </div>
             <div className="shortcut-item">
+              <span>Tăng / Giảm âm lượng</span>
+              <span className="kbd">↑ / ↓</span>
+            </div>
+            <div className="shortcut-item">
+              <span>Mở màn hình Đang phát & Lời</span>
+              <span className="kbd">L</span>
+            </div>
+            <div className="shortcut-item">
+              <span>Tìm kiếm nhanh trong thư viện</span>
+              <span className="kbd">/</span>
+            </div>
+            <div className="shortcut-item">
               <span>Tắt / Bật âm thanh</span>
               <span className="kbd">M</span>
             </div>
             <div className="shortcut-item">
-              <span>Menu nhanh (Xóa 1, Phát tiếp theo...)</span>
-              <span className="kbd">Chuột phải</span>
-            </div>
-            <div className="shortcut-item">
-              <span>Chọn nhiều / Chọn dải liên tiếp</span>
-              <span className="kbd">Ctrl / Shift + Click</span>
+              <span>Menu nhanh & Chọn nhiều bài</span>
+              <span className="kbd">Chuột phải • Ctrl/Shift</span>
             </div>
           </div>
         </div>
@@ -426,11 +479,11 @@ export default function Settings({
           </div>
         </div>
 
-        {/* 8. Local Storage */}
+        {/* 8. Local Storage, Deduplication & Backup */}
         <div className="settings-card">
-          <h2 className="settings-card__title">Bộ nhớ trình duyệt (IndexedDB)</h2>
+          <h2 className="settings-card__title">Thư viện, Lọc trùng & Sao lưu</h2>
           <p className="settings-card__desc">
-            Tệp nhạc và bộ sưu tập được lưu an toàn cục bộ ngay trên máy bạn.
+            Tệp nhạc và bộ sưu tập được lưu an toàn cục bộ. Bạn có thể dọn bài trùng hoặc xuất bản sao lưu để chuyển máy.
           </p>
 
           <div className="setting-row">
@@ -440,11 +493,37 @@ export default function Settings({
             </div>
 
             {songCount > 0 && (
-              <button type="button" className="btn-ghost-danger" onClick={onClearPlaylist}>
-                <TrashIcon size={15} />
-                <span>Xóa tất cả</span>
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <button type="button" className="btn-secondary" onClick={onScanRemoveDuplicates}>
+                  <SparklesIcon size={14} />
+                  <span>Quét bài trùng</span>
+                </button>
+                <button type="button" className="btn-ghost-danger" onClick={onClearPlaylist}>
+                  <TrashIcon size={15} />
+                  <span>Xóa tất cả</span>
+                </button>
+              </div>
             )}
+          </div>
+
+          <div className="setting-row" style={{ paddingTop: "12px", borderTop: "1px solid var(--border-subtle)" }}>
+            <div>
+              <div className="setting-row__title">Sao lưu & Khôi phục (.sonotheca.json)</div>
+              <div className="setting-row__sub">
+                Lưu toàn bộ bộ sưu tập, thứ tự bài, yêu thích, hồ sơ ca sĩ, thống kê nghe và cài đặt giao diện
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <button type="button" className="btn-secondary" onClick={onExportBackup}>
+                <DownloadIcon size={14} />
+                <span>Xuất sao lưu</span>
+              </button>
+              <button type="button" className="btn-secondary" onClick={onTriggerImportBackup}>
+                <UploadIcon size={14} />
+                <span>Nhập bản lưu</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

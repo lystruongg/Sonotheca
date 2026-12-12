@@ -1,16 +1,14 @@
-import { HeartIcon, LayersIcon, PlaylistIcon, SettingsIcon } from "./Icons";
+import { ChartBarIcon, HeartIcon, LayersIcon, PlaylistIcon, SettingsIcon } from "./Icons";
 
 export default function MobileBottomNav({
   activeTab,
   setActiveTab,
-  songCount = 0,
-  collectionCount = 0,
-  likedCount = 0,
 }) {
   const tabs = [
-    { key: "playlist", label: "Thư viện", icon: PlaylistIcon, badge: songCount },
-    { key: "collections", label: "Bộ sưu tập", icon: LayersIcon, badge: collectionCount },
-    { key: "favorites", label: "Yêu thích", icon: HeartIcon, badge: likedCount },
+    { key: "playlist", label: "Thư viện", icon: PlaylistIcon },
+    { key: "collections", label: "Bộ sưu tập", icon: LayersIcon },
+    { key: "favorites", label: "Yêu thích", icon: HeartIcon },
+    { key: "stats", label: "Thống kê", icon: ChartBarIcon },
     { key: "settings", label: "Cài đặt", icon: SettingsIcon },
   ];
 
@@ -28,10 +26,7 @@ export default function MobileBottomNav({
             aria-current={isActive ? "page" : undefined}
           >
             <span className="mobile-nav-item__icon-wrap">
-              <Icon size={21} filled={tab.key === "favorites" && isActive} />
-              {typeof tab.badge === "number" && tab.badge > 0 && (
-                <span className="mobile-nav-item__dot">{tab.badge > 99 ? "99+" : tab.badge}</span>
-              )}
+              <Icon size={19} filled={tab.key === "favorites" && isActive} />
             </span>
             <span className="mobile-nav-item__label">{tab.label}</span>
           </button>

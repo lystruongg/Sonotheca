@@ -456,40 +456,42 @@ export default function Playlist({
           )}
 
           {playlist.length > 0 && (
-            <>
-              <button
-                type="button"
-                className={`btn-secondary ${
-                  filterPanelOpen || activeFilterCount > 0 ? "btn-secondary--active" : ""
-                }`}
-                onClick={() => setFilterPanelOpen((o) => !o)}
-              >
-                <FilterIcon size={14} />
-                <span>
-                  Bộ lọc{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-                </span>
-              </button>
+            <div className="playlist-toolbar-chips">
+              <div className="playlist-toolbar-scroll">
+                <button
+                  type="button"
+                  className={`btn-secondary ${
+                    filterPanelOpen || activeFilterCount > 0 ? "btn-secondary--active" : ""
+                  }`}
+                  onClick={() => setFilterPanelOpen((o) => !o)}
+                >
+                  <FilterIcon size={14} />
+                  <span>
+                    Bộ lọc{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                  </span>
+                </button>
 
-              <div style={{ minWidth: "162px" }}>
-                <SmartSelect
-                  value={sortBy}
-                  onChange={setSortBy}
-                  options={SORT_OPTIONS}
-                  className="smart-select-trigger--pill"
-                  ariaLabel="Sắp xếp bài hát"
-                />
+                <div className="playlist-sort-wrap">
+                  <SmartSelect
+                    value={sortBy}
+                    onChange={setSortBy}
+                    options={SORT_OPTIONS}
+                    className="smart-select-trigger--pill"
+                    ariaLabel="Sắp xếp bài hát"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  className={`btn-secondary ${selectionMode ? "btn-secondary--active" : ""}`}
+                  onClick={toggleSelectionMode}
+                >
+                  <SelectListIcon size={15} />
+                  <span>{selectionMode ? "Đang chọn" : "Chọn"}</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                className={`btn-secondary ${selectionMode ? "btn-secondary--active" : ""}`}
-                onClick={toggleSelectionMode}
-              >
-                <SelectListIcon size={15} />
-                <span>{selectionMode ? "Đang chọn" : "Chọn"}</span>
-              </button>
-
-              <div style={{ position: "relative" }} ref={overflowRef}>
+              <div style={{ position: "relative", flexShrink: 0 }} ref={overflowRef}>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -550,7 +552,7 @@ export default function Playlist({
                   </div>
                 )}
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -881,7 +883,12 @@ export default function Playlist({
                                 {displayTitle}
                               </div>
                               <div className="track-row__artist" title={displayArtist}>
-                                {displayArtist}
+                                <span className="track-row__artist-text">
+                                  {displayArtist}
+                                  {primaryAlbum ? (
+                                    <span className="track-mobile-album"> • {primaryAlbum}</span>
+                                  ) : null}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -891,10 +898,9 @@ export default function Playlist({
                             className={`track-cell-album ${
                               !primaryAlbum ? "track-cell-album--empty" : ""
                             }`}
-                            style={{ display: "flex", alignItems: "center" }}
                             title={albumsArr.join(" • ") || "Chưa gắn Album"}
                           >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                            <span className="track-album-name">
                               {primaryAlbum || "—"}
                             </span>
                             {extraAlbumsCount > 0 && (
@@ -902,13 +908,15 @@ export default function Playlist({
                             )}
                           </div>
 
-                          {/* Col 3: Release Type + Flexible Date */}
+                          {/* Col 3: Refined Release Type + Flexible Date */}
                           <div className="track-cell-release">
-                            {displayType && <span className="release-pill">{displayType}</span>}
+                            {displayType && (
+                              <span className="track-release-tag">{displayType}</span>
+                            )}
                             {displayDate ? (
-                              <span>{displayDate}</span>
+                              <span className="track-release-date">{displayDate}</span>
                             ) : !displayType ? (
-                              <span style={{ color: "var(--text-muted)", opacity: 0.6 }}>—</span>
+                              <span style={{ color: "var(--text-muted)", opacity: 0.55 }}>—</span>
                             ) : null}
                           </div>
 
@@ -951,7 +959,7 @@ export default function Playlist({
 
                                 <button
                                   type="button"
-                                  className="track-row__action"
+                                  className="track-row__action track-row__action--edit"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onEditSong?.(song);
@@ -964,7 +972,7 @@ export default function Playlist({
 
                                 <button
                                   type="button"
-                                  className={`track-row__action ${
+                                  className={`track-row__action track-row__action--heart ${
                                     isLiked ? "track-row__action--liked" : ""
                                   }`}
                                   onClick={(e) => {

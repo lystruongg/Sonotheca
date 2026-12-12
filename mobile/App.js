@@ -9,6 +9,7 @@ import {
   Pressable,
   ScrollView,
   SectionList,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -19,6 +20,7 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -29,6 +31,16 @@ import OptionPickerModal from "./src/components/OptionPickerModal";
 import SongEditModal from "./src/components/SongEditModal";
 import CollectionModal from "./src/components/CollectionModal";
 import ArtistEditModal from "./src/components/ArtistEditModal";
+import StatsTabView from "./src/components/StatsTabView";
+import {
+  EMPTY_PLAY_STATS,
+  clearHistoryOnly,
+  mergePlayStats,
+  normalizePlayStats,
+  recordListenTick,
+  recordPlayStart,
+  removeHistoryItem,
+} from "./src/listeningStats";
 import {
   COLLECTION_TYPES,
   GENRE_SUGGESTIONS,
@@ -54,6 +66,22 @@ const STORAGE_COLS = "sonotheca_mobile_collections_v1";
 const STORAGE_ARTISTS = "sonotheca_mobile_artists_v1";
 const STORAGE_FX = "sonotheca_mobile_fx_v1";
 const STORAGE_LIKES = "sonotheca_mobile_likes_v1";
+const STORAGE_STATS = "sonotheca_mobile_stats_v1";
+
+function buildFileSig(name, size) {
+  return `${String(name || "").trim().toLowerCase()}::${Number(size) || 0}`;
+}
+
+function buildMetaSig(title, artist) {
+  const cleanTitle = String(title || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const cleanArtist = String(artist || "")
+    .trim()
+    .toLowerCase()
+    .replace(/nghệ sĩ chưa rõ/g, "")
+    .replace(/\s+/g, " ");
+  if (!cleanTitle) return "";
+  return `${cleanTitle}::${cleanArtist}`;
+}
 
 const DEFAULT_FX = {
   themeId: "rose",
@@ -71,6 +99,8 @@ function SonothecaMobileApp() {
   const [collections, setCollections] = useState([]);
   const [artistProfiles, setArtistProfiles] = useState({});
   const [likedIds, setLikedIds] = useState([]);
+  const [playStats, setPlayStats] = useState(() => normalizePlayStats(EMPTY_PLAY_STATS));
+  const [importProgress, setImportProgress] = useState(null);
   const [fx, setFx] = useState(DEFAULT_FX);
 
   const [currentSongIndex, setCurrentSongIndex] = useState(null);
@@ -105,6 +135,11 @@ function SonothecaMobileApp() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [actionSong, setActionSong] = useState(null);
   const [editingSong, setEditingSong] = useState(null);
+  const [editingSongTab, setEditingSongTab] = useState("info");
+  const openSongEditor = useCallback((song, tab = "info") => {
+    setEditingSongTab(tab);
+    setEditingSong(song);
+  }, []);
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
   const [editingCollection, setEditingCollection] = useState(null);
   const [colTypeFilter, setColTypeFilter] = useState("all");
@@ -115,6 +150,8 @@ function SonothecaMobileApp() {
   const [toast, setToast] = useState(null);
 
   const seekTrackRef = useRef(null);
+  const sectionListRef = useRef(null);
+  const lastCountedPlayRef = useRef({ id: null, at: 0 });
   const seekBarWidthRef = useRef(1);
   const seekBarLeftRef = useRef(0);
   const npScrollRef = useRef(null);
@@ -122,6 +159,7 @@ function SonothecaMobileApp() {
   const lyricsInnerScrollRef = useRef(null);
   const lyricLineYRef = useRef({});
   const loadedIdRef = useRef(null);
+  const autoPlayEnabledRef = useRef(false);
   const toastTimerRef = useRef(null);
   const miniSpin = useRef(new Animated.Value(0)).current;
   const miniSlide = useRef(new Animated.Value(0)).current;
@@ -163,12 +201,13 @@ function SonothecaMobileApp() {
   useEffect(() => {
     (async () => {
       try {
-        const [rawSongs, rawCols, rawArtists, rawFx, rawLikes] = await Promise.all([
+        const [rawSongs, rawCols, rawArtists, rawFx, rawLikes, rawStats] = await Promise.all([
           AsyncStorage.getItem(STORAGE_SONGS),
           AsyncStorage.getItem(STORAGE_COLS),
           AsyncStorage.getItem(STORAGE_ARTISTS),
           AsyncStorage.getItem(STORAGE_FX),
           AsyncStorage.getItem(STORAGE_LIKES),
+          AsyncStorage.getItem(STORAGE_STATS),
         ]);
         if (rawSongs) {
           const parsedSongs = JSON.parse(rawSongs);
@@ -227,6 +266,9 @@ function SonothecaMobileApp() {
         if (rawArtists) setArtistProfiles(JSON.parse(rawArtists) || {});
         if (rawFx) setFx((prev) => ({ ...prev, ...(JSON.parse(rawFx) || {}) }));
         if (rawLikes) setLikedIds(JSON.parse(rawLikes) || []);
+        if (rawStats) {
+          setPlayStats(normalizePlayStats(JSON.parse(rawStats)));
+        }
       } catch {
         // ignore storage errors on first launch
       }
@@ -252,6 +294,10 @@ function SonothecaMobileApp() {
   useEffect(() => {
     AsyncStorage.setItem(STORAGE_LIKES, JSON.stringify(likedIds)).catch(() => {});
   }, [likedIds]);
+
+  useEffect(() => {
+    AsyncStorage.setItem(STORAGE_STATS, JSON.stringify(playStats)).catch(() => {});
+  }, [playStats]);
 
   // Native Expo Audio Player
   const player = useAudioPlayer(null, { updateInterval: 250 });
@@ -295,7 +341,12 @@ function SonothecaMobileApp() {
 
   const miniDiscTranslateX = miniSlide.interpolate({
     inputRange: [0, 1],
-    outputRange: [5, 17],
+    outputRange: [0, 17],
+  });
+
+  const miniDiscOpacity = miniSlide.interpolate({
+    inputRange: [0, 0.15, 1],
+    outputRange: [0, 1, 1],
   });
 
   // Load audio source only when active song ID changes (editing metadata will NOT interrupt audio!)
@@ -315,7 +366,9 @@ function SonothecaMobileApp() {
     try {
       player.replace({ uri: currentSong.uri });
       player.setPlaybackRate(playbackRate);
-      player.play();
+      if (autoPlayEnabledRef.current) {
+        player.play();
+      }
     } catch {
       showToast("Không thể phát tệp âm thanh này");
     }
@@ -358,9 +411,91 @@ function SonothecaMobileApp() {
     }
   }, [currentSong, duration]);
 
+  // Listening Stats & History v2 tracker (play counts, daily/hourly rhythm & session history)
+  useEffect(() => {
+    if (!isPlaying || !currentSong?.id) return;
+    const now = Date.now();
+    if (
+      lastCountedPlayRef.current.id !== currentSong.id ||
+      now - lastCountedPlayRef.current.at > 45000
+    ) {
+      lastCountedPlayRef.current = { id: currentSong.id, at: now };
+      setPlayStats((prev) => recordPlayStart(prev, currentSong, now));
+    }
+  }, [isPlaying, currentSong]);
+
+  useEffect(() => {
+    if (!isPlaying || !currentSong?.id) return;
+    const timer = setInterval(() => {
+      setPlayStats((prev) => recordListenTick(prev, currentSong, 5, Date.now()));
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isPlaying, currentSong]);
+
+  const handleRemoveHistoryItem = (historyId) => {
+    setPlayStats((prev) => removeHistoryItem(prev, historyId));
+  };
+
+  const requestClearHistory = () => {
+    openConfirm({
+      title: "Xóa toàn bộ lịch sử nghe?",
+      message:
+        "Các mốc thời gian phát gần đây sẽ được dọn sạch, nhưng bảng xếp hạng bài hát và tổng thời gian nghe vẫn được giữ lại.",
+      confirmLabel: "Xóa lịch sử",
+      danger: true,
+      onConfirm: () => {
+        setPlayStats((prev) => clearHistoryOnly(prev));
+        closeConfirm();
+        showToast("Đã xóa lịch sử nghe nhạc");
+      },
+    });
+  };
+
+  const requestResetStats = () => {
+    openConfirm({
+      title: "Đặt lại toàn bộ thống kê nghe?",
+      message:
+        "Toàn bộ lượt phát, thời gian nghe, chuỗi ngày và lịch sử sẽ trở về 0. Tệp nhạc và bộ sưu tập của bạn không bị ảnh hưởng.",
+      confirmLabel: "Đặt lại thống kê",
+      danger: true,
+      onConfirm: () => {
+        setPlayStats(normalizePlayStats(EMPTY_PLAY_STATS));
+        closeConfirm();
+        showToast("Đã đặt lại toàn bộ thống kê nghe");
+      },
+    });
+  };
+
+  const playSongAtIndex = useCallback(
+    (index) => {
+      if (index === null || index === undefined || index < 0 || index >= playlist.length) return;
+      autoPlayEnabledRef.current = true;
+      if (index === currentSongIndex) {
+        try {
+          player.play();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      setCurrentSongIndex(index);
+    },
+    [playlist.length, currentSongIndex, player]
+  );
+
+  const handlePlaySequence = (indices) => {
+    const valid = (indices || []).filter((i) => i >= 0 && i < playlist.length);
+    if (!valid.length) return;
+    setShuffle(false);
+    playSongAtIndex(valid[0]);
+    setUpNextIds(valid.slice(1).map((i) => playlist[i].id));
+    showToast(`Đang phát Top ${valid.length} bài hát của bạn`);
+  };
+
   const handleNextSong = useCallback(
     (isAutoEnd = false) => {
       if (playlist.length === 0) return;
+      autoPlayEnabledRef.current = true;
       if (isAutoEnd && repeatMode === "one") {
         player.seekTo(0).then(() => player.play()).catch(() => {});
         return;
@@ -370,7 +505,7 @@ function SonothecaMobileApp() {
         const idx = playlist.findIndex((s) => s.id === nextId);
         setUpNextIds(rest);
         if (idx !== -1) {
-          setCurrentSongIndex(idx);
+          playSongAtIndex(idx);
           return;
         }
       }
@@ -383,16 +518,17 @@ function SonothecaMobileApp() {
         while (rand === currentSongIndex) {
           rand = Math.floor(Math.random() * playlist.length);
         }
-        setCurrentSongIndex(rand);
+        playSongAtIndex(rand);
         return;
       }
-      setCurrentSongIndex((prev) => ((prev ?? -1) + 1) % playlist.length);
+      playSongAtIndex(((currentSongIndex ?? -1) + 1) % playlist.length);
     },
-    [playlist, upNextIds, repeatMode, shuffle, currentSongIndex, player]
+    [playlist, upNextIds, repeatMode, shuffle, currentSongIndex, player, playSongAtIndex]
   );
 
   const handlePrevSong = useCallback(() => {
     if (playlist.length === 0) return;
+    autoPlayEnabledRef.current = true;
     if (currentTime > 3) {
       player.seekTo(0).catch(() => {});
       return;
@@ -402,11 +538,11 @@ function SonothecaMobileApp() {
       while (rand === currentSongIndex) {
         rand = Math.floor(Math.random() * playlist.length);
       }
-      setCurrentSongIndex(rand);
+      playSongAtIndex(rand);
       return;
     }
-    setCurrentSongIndex((prev) => ((prev ?? 0) - 1 + playlist.length) % playlist.length);
-  }, [playlist.length, currentTime, shuffle, currentSongIndex, player]);
+    playSongAtIndex(((currentSongIndex ?? 0) - 1 + playlist.length) % playlist.length);
+  }, [playlist.length, currentTime, shuffle, currentSongIndex, player, playSongAtIndex]);
 
   // Auto-advance when song finishes
   const lastFinishedRef = useRef(false);
@@ -438,47 +574,102 @@ function SonothecaMobileApp() {
 
   const togglePlay = () => {
     if (!currentSong) return;
-    if (isPlaying) player.pause();
-    else player.play();
+    if (isPlaying) {
+      player.pause();
+    } else {
+      autoPlayEnabledRef.current = true;
+      player.play();
+    }
   };
 
-  // Import local audio files from device & read embedded ID3/M4A tags (album, cover art, lyrics, artists...)
+  // Smart Bulk Audio Importer (unlimited files, multi-layer auto-dedup, .lrc sidecar pairing & live progress!)
   const handlePickAudioFiles = async () => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        type: "audio/*",
+        type: ["audio/*", "text/plain"],
         multiple: true,
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.length) return;
 
-      showToast(`Đang đọc thông tin ${Math.min(res.assets.length, 15)} bài hát...`);
-      const batch = res.assets.slice(0, 15);
+      const lrcMap = new Map();
+      const audioAssets = [];
+      for (const asset of res.assets) {
+        const name = asset.name || "";
+        if (/\.lrc$/i.test(name)) {
+          try {
+            const lrcText = await new File(asset.uri).text();
+            const base = name.replace(/\.[^/.]+$/, "").trim().toLowerCase();
+            if (lrcText && base) lrcMap.set(base, lrcText.trim());
+          } catch {
+            // ignore unreadable lrc
+          }
+        } else {
+          audioAssets.push(asset);
+        }
+      }
+
+      if (audioAssets.length === 0) {
+        showToast("Không có tệp âm thanh hợp lệ nào được chọn.");
+        return;
+      }
+
+      const existingFileSigs = new Set(playlist.map((s) => buildFileSig(s.name, s.size)));
+      const existingMetaSigs = new Set(
+        playlist
+          .map((s) => buildMetaSig(s.metadata?.title || s.name, s.metadata?.artist))
+          .filter(Boolean)
+      );
+
       const now = Date.now();
       const created = [];
+      let skippedDuplicates = 0;
 
-      for (let i = 0; i < batch.length; i++) {
-        const asset = batch[i];
-        const ext = (asset.name || "").split(".").pop() || "mp3";
+      for (let i = 0; i < audioAssets.length; i++) {
+        const asset = audioAssets[i];
+        const fileName = asset.name || `Track ${i + 1}.mp3`;
+        setImportProgress({ current: i + 1, total: audioAssets.length, name: fileName });
+
+        const fileSig = buildFileSig(fileName, asset.size || 0);
+        if (existingFileSigs.has(fileSig)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+
+        const ext = fileName.split(".").pop() || "mp3";
         const persistedUri = await persistPickedUri(asset.uri, "sonotheca_audio", ext);
-        const parsed = parseFileMeta(asset.name);
-        const tags = await readAudioMetadataFromUri(persistedUri, asset.name);
+        const parsed = parseFileMeta(fileName);
+        const tags = await readAudioMetadataFromUri(persistedUri, fileName);
 
         const artists = tags.artists?.length ? tags.artists : parsed.artists;
         const albums = tags.albums?.length ? tags.albums : [];
         const genres = tags.genres?.length ? tags.genres : [];
+        const finalTitle = tags.title || parsed.title;
+        const finalArtist = artists.length ? artists.join(", ") : "Nghệ sĩ chưa rõ";
+
+        const metaSig = buildMetaSig(finalTitle, finalArtist);
+        if (metaSig && existingMetaSigs.has(metaSig)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+
+        existingFileSigs.add(fileSig);
+        if (metaSig) existingMetaSigs.add(metaSig);
+
+        const baseName = fileName.replace(/\.[^/.]+$/, "").trim().toLowerCase();
+        const pairedLrc = lrcMap.get(baseName) || "";
 
         created.push({
           id: makeId(),
-          name: asset.name || `Track ${i + 1}.mp3`,
+          name: fileName,
           uri: persistedUri,
           size: asset.size || 0,
           addedAt: now + i,
           tagsScanned: true,
           metadata: {
-            title: tags.title || parsed.title,
+            title: finalTitle,
             artists,
-            artist: artists.length ? artists.join(", ") : "Nghệ sĩ chưa rõ",
+            artist: finalArtist,
             albums,
             album: albums.join(", "),
             genres,
@@ -487,10 +678,21 @@ function SonothecaMobileApp() {
             releaseDate: tags.releaseDate || "",
             year: tags.year || "",
             picture: tags.picture || null,
-            lyrics: tags.lyrics || "",
+            lyrics: tags.lyrics || pairedLrc || "",
             duration: 0,
           },
         });
+      }
+
+      setImportProgress(null);
+
+      if (created.length === 0) {
+        showToast(
+          skippedDuplicates > 0
+            ? `Đã bỏ qua ${skippedDuplicates} bài trùng lặp — thư viện đã có đủ!`
+            : "Không có bài hát mới nào được thêm."
+        );
+        return;
       }
 
       setPlaylist((prev) => {
@@ -501,12 +703,193 @@ function SonothecaMobileApp() {
       const coverCount = created.filter((c) => c.metadata.picture).length;
       const lyricsCount = created.filter((c) => c.metadata.lyrics).length;
       showToast(
-        `Đã thêm ${created.length} bài${coverCount ? ` • ${coverCount} ảnh bìa` : ""}${
-          lyricsCount ? ` • ${lyricsCount} lời bài hát` : ""
+        `Đã thêm ${created.length} bài${
+          skippedDuplicates > 0 ? ` • lọc ${skippedDuplicates} trùng` : ""
+        }${coverCount ? ` • ${coverCount} ảnh bìa` : ""}${
+          lyricsCount ? ` • ${lyricsCount} lời` : ""
         }`
       );
     } catch {
+      setImportProgress(null);
       showToast("Không thể mở trình chọn tệp âm thanh");
+    }
+  };
+
+  // One-click Library Deduplication Scanner
+  const handleScanRemoveDuplicates = () => {
+    if (playlist.length < 2) {
+      showToast("Thư viện không có bài hát trùng lặp.");
+      return;
+    }
+    const seenFile = new Set();
+    const seenMeta = new Set();
+    const dupIds = [];
+    const dupNames = [];
+
+    for (const song of playlist) {
+      const fSig = buildFileSig(song.name, song.size);
+      const mSig = buildMetaSig(song.metadata?.title || song.name, song.metadata?.artist);
+      if (seenFile.has(fSig) || (mSig && seenMeta.has(mSig))) {
+        dupIds.push(song.id);
+        dupNames.push(song.metadata?.title || song.name);
+      } else {
+        seenFile.add(fSig);
+        if (mSig) seenMeta.add(mSig);
+      }
+    }
+
+    if (dupIds.length === 0) {
+      showToast("Thư viện hoàn toàn sạch — không có bài hát trùng lặp!");
+      return;
+    }
+
+    openConfirm({
+      title: `Tìm thấy ${dupIds.length} bài hát trùng lặp`,
+      message: "Các bản sao trùng lặp sẽ được gỡ khỏi thư viện, giữ lại bản gốc đầu tiên.",
+      items: dupNames,
+      confirmLabel: `Dọn ${dupIds.length} bài trùng`,
+      danger: true,
+      onConfirm: () => {
+        const idSet = new Set(dupIds);
+        const curId = currentSong?.id;
+        setPlaylist((prev) => {
+          const next = prev.filter((s) => !idSet.has(s.id));
+          if (next.length === 0) setCurrentSongIndex(null);
+          else if (curId) {
+            const idx = next.findIndex((s) => s.id === curId);
+            setCurrentSongIndex(idx !== -1 ? idx : 0);
+          }
+          return next;
+        });
+        setCollections((prev) =>
+          prev.map((c) => ({ ...c, songIds: (c.songIds || []).filter((id) => !idSet.has(id)) }))
+        );
+        setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
+        setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
+        closeConfirm();
+        showToast(`Đã dọn sạch ${dupIds.length} bài hát trùng lặp!`);
+      },
+    });
+  };
+
+  // Export & Import Backup (.sonotheca.json compatible with Web!)
+  const handleExportBackup = async () => {
+    try {
+      const songRefOf = (id) => {
+        const s = playlist.find((x) => x.id === id);
+        if (!s) return null;
+        return {
+          id: s.id,
+          name: s.name,
+          size: s.size || 0,
+          title: s.metadata?.title || "",
+          artist: s.metadata?.artist || "",
+        };
+      };
+      const payload = {
+        format: "sonotheca-backup",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        fx,
+        artistProfiles,
+        playStats,
+        likedSongs: likedIds.map(songRefOf).filter(Boolean),
+        collections: collections.map((c) => ({
+          ...c,
+          songRefs: (c.songIds || []).map(songRefOf).filter(Boolean),
+        })),
+      };
+      const jsonText = JSON.stringify(payload, null, 2);
+      await Share.share({
+        title: "Sonotheca Backup (.sonotheca.json)",
+        message: jsonText,
+      });
+      showToast("Đã mở chia sẻ bản sao lưu Sonotheca!");
+    } catch {
+      showToast("Không thể xuất bản sao lưu.");
+    }
+  };
+
+  const handleImportBackup = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ["application/json", "text/plain", "*/*"],
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]?.uri) return;
+      const text = await new File(res.assets[0].uri).text();
+      const data = JSON.parse(text);
+      if (!data || data.format !== "sonotheca-backup") {
+        showToast("Tệp không đúng định dạng sao lưu Sonotheca.");
+        return;
+      }
+
+      const byId = new Map(playlist.map((s) => [s.id, s.id]));
+      const byFileSig = new Map(playlist.map((s) => [buildFileSig(s.name, s.size), s.id]));
+      const byMetaSig = new Map(
+        playlist
+          .map((s) => [buildMetaSig(s.metadata?.title || s.name, s.metadata?.artist), s.id])
+          .filter(([k]) => Boolean(k))
+      );
+
+      const resolveSongId = (ref) => {
+        if (!ref) return null;
+        if (typeof ref === "string") return byId.get(ref) || null;
+        if (ref.id && byId.has(ref.id)) return byId.get(ref.id);
+        const fSig = buildFileSig(ref.name, ref.size);
+        if (byFileSig.has(fSig)) return byFileSig.get(fSig);
+        const mSig = buildMetaSig(ref.title || ref.name, ref.artist);
+        if (mSig && byMetaSig.has(mSig)) return byMetaSig.get(mSig);
+        return null;
+      };
+
+      if (data.fx && typeof data.fx === "object") {
+        setFx((prev) => ({
+          ...prev,
+          themeId: data.fx.themeId || prev.themeId,
+          surfaceId: data.fx.surfaceId || prev.surfaceId,
+          vinylStyle: data.fx.vinylStyle || prev.vinylStyle,
+          showTonearm:
+            typeof data.fx.showTonearm === "boolean" ? data.fx.showTonearm : prev.showTonearm,
+        }));
+      }
+      if (data.artistProfiles && typeof data.artistProfiles === "object") {
+        setArtistProfiles((prev) => ({ ...prev, ...data.artistProfiles }));
+      }
+      if (data.playStats && typeof data.playStats === "object") {
+        setPlayStats((prev) => mergePlayStats(prev, data.playStats));
+      }
+      if (Array.isArray(data.likedSongs)) {
+        const matched = data.likedSongs.map(resolveSongId).filter(Boolean);
+        if (matched.length > 0) setLikedIds((prev) => [...new Set([...prev, ...matched])]);
+      }
+      if (Array.isArray(data.collections) && data.collections.length > 0) {
+        setCollections((prev) => {
+          const map = new Map(prev.map((c) => [c.id, c]));
+          for (const col of data.collections) {
+            const refs = Array.isArray(col.songRefs) ? col.songRefs : col.songIds || [];
+            const resolvedIds = [...new Set(refs.map(resolveSongId).filter(Boolean))];
+            const clean = {
+              id: col.id || makeId(),
+              name: col.name || "Bộ sưu tập",
+              type: col.type || "playlist",
+              artist: col.artist || "",
+              releaseDate: col.releaseDate || "",
+              description: col.description || "",
+              cover: col.cover || null,
+              songIds: resolvedIds,
+              createdAt: col.createdAt || Date.now(),
+            };
+            map.set(clean.id, clean);
+          }
+          return [...map.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        });
+      }
+
+      showToast("Đã khôi phục dữ liệu từ bản sao lưu Sonotheca!");
+    } catch {
+      showToast("Không thể đọc tệp sao lưu .sonotheca.json.");
     }
   };
 
@@ -1104,6 +1487,35 @@ function SonothecaMobileApp() {
     );
   }, [likedSongs, favoritesSearch]);
 
+  // Warm Editorial Listening Recap ("Góc nghe của bạn")
+  const listeningRecap = useMemo(() => {
+    const byId = playStats?.bySongId || {};
+    const entries = playlist
+      .map((song, idx) => ({
+        song,
+        idx,
+        plays: byId[song.id]?.plays || 0,
+        lastPlayedAt: byId[song.id]?.lastPlayedAt || 0,
+      }))
+      .filter((e) => e.plays > 0);
+    if (entries.length === 0) return null;
+
+    const totalPlays = entries.reduce((sum, e) => sum + e.plays, 0);
+    const totalMinutes = Math.max(1, Math.round((playStats?.totalListenSec || 0) / 60));
+    const topTrack = [...entries].sort((a, b) => b.plays - a.plays)[0];
+
+    const artistCounts = new Map();
+    for (const e of entries) {
+      const arts = (e.song.metadata?.artists || []).filter((a) => a && a !== "Nghệ sĩ chưa rõ");
+      for (const a of arts) artistCounts.set(a, (artistCounts.get(a) || 0) + e.plays);
+    }
+    let mostPlayedArtist = null;
+    for (const [name, count] of artistCounts.entries()) {
+      if (!mostPlayedArtist || count > mostPlayedArtist.count) mostPlayedArtist = { name, count };
+    }
+    return { totalPlays, totalMinutes, topTrack, mostPlayedArtist };
+  }, [playlist, playStats]);
+
   // Android hardware back button handling for standalone Now Playing, collection detail & artist detail
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -1195,6 +1607,29 @@ function SonothecaMobileApp() {
               <Ionicons name="add" size={18} color="#fff" />
               <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>Thêm nhạc</Text>
             </Pressable>
+          </View>
+        </View>
+      )}
+
+      {/* Live Bulk Import Progress Bar */}
+      {importProgress && (
+        <View style={[styles.importProgressCard, { backgroundColor: surface.elevated, borderColor: accent.accent }]}>
+          <Text numberOfLines={1} style={{ color: surface.text, fontSize: 12.5, fontWeight: "700" }}>
+            Đang nhập {importProgress.current}/{importProgress.total}: {importProgress.name}
+          </Text>
+          <View style={[styles.importProgressTrack, { backgroundColor: surface.surface }]}>
+            <View
+              style={[
+                styles.importProgressFill,
+                {
+                  backgroundColor: accent.accent,
+                  width: `${Math.min(
+                    100,
+                    Math.round((importProgress.current / Math.max(1, importProgress.total)) * 100)
+                  )}%`,
+                },
+              ]}
+            />
           </View>
         </View>
       )}
@@ -1453,12 +1888,19 @@ function SonothecaMobileApp() {
               </Pressable>
             </View>
           ) : (
-            <SectionList
-              sections={librarySections}
-              keyExtractor={(item) => item.id}
-              stickySectionHeadersEnabled={false}
-              contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 164 }}
-              ItemSeparatorComponent={() => <View style={{ height: 6 }} />}
+            <View style={{ flex: 1, position: "relative" }}>
+              <SectionList
+                ref={sectionListRef}
+                sections={librarySections}
+                keyExtractor={(item) => item.id}
+                stickySectionHeadersEnabled={false}
+                onScrollToIndexFailed={() => {}}
+                contentContainerStyle={{
+                  paddingLeft: 14,
+                  paddingRight: sortBy === "title" && librarySections.length > 3 ? 30 : 14,
+                  paddingBottom: 164,
+                }}
+                ItemSeparatorComponent={() => <View style={{ height: 6 }} />}
               renderSectionHeader={({ section }) =>
                 section.title ? (
                   <View style={styles.alphaHeader}>
@@ -1492,7 +1934,7 @@ function SonothecaMobileApp() {
                           prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id]
                         );
                       } else {
-                        setCurrentSongIndex(item.originalIndex);
+                        playSongAtIndex(item.originalIndex);
                       }
                     }}
                     onLongPress={() => setActionSong(item)}
@@ -1583,6 +2025,40 @@ function SonothecaMobileApp() {
                 );
               }}
             />
+              {sortBy === "title" && librarySections.length > 3 && (
+                <View style={styles.alphaIndexRail} pointerEvents="box-none">
+                  <View
+                    style={[
+                      styles.alphaIndexPill,
+                      { backgroundColor: surface.elevated, borderColor: surface.border },
+                    ]}
+                  >
+                    {librarySections.map((sec, sIdx) => (
+                      <Pressable
+                        key={sec.title || String(sIdx)}
+                        style={styles.alphaIndexItem}
+                        onPress={() => {
+                          try {
+                            sectionListRef.current?.scrollToLocation({
+                              sectionIndex: sIdx,
+                              itemIndex: 0,
+                              animated: true,
+                              viewOffset: 6,
+                            });
+                          } catch {
+                            // ignore out-of-bounds scroll
+                          }
+                        }}
+                      >
+                        <Text style={[styles.alphaIndexText, { color: accent.accent }]}>
+                          {sec.title === "0-9" ? "#" : sec.title}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              )}
+            </View>
           )}
         </View>
       )}
@@ -1631,7 +2107,7 @@ function SonothecaMobileApp() {
                       style={[styles.primaryCta, { backgroundColor: accent.accent, paddingVertical: 10, marginTop: 0 }]}
                       onPress={() => {
                         setShuffle(false);
-                        setCurrentSongIndex(activeArtist.songs[0].originalIndex);
+                        playSongAtIndex(activeArtist.songs[0].originalIndex);
                         setUpNextIds(activeArtist.songs.slice(1).map((s) => s.id));
                       }}
                     >
@@ -1662,7 +2138,7 @@ function SonothecaMobileApp() {
                         borderColor: isActive ? accent.accent : surface.border,
                       },
                     ]}
-                    onPress={() => setCurrentSongIndex(song.originalIndex)}
+                    onPress={() => playSongAtIndex(song.originalIndex)}
                     onLongPress={() => setActionSong(song)}
                   >
                     <Text style={{ width: 22, color: isActive ? accent.accent : surface.textMuted, fontWeight: "700", fontSize: 12 }}>
@@ -1752,7 +2228,7 @@ function SonothecaMobileApp() {
                     onPress={() => {
                       const firstId = activeCollection.songIds?.[0];
                       const idx = playlist.findIndex((s) => s.id === firstId);
-                      if (idx !== -1) setCurrentSongIndex(idx);
+                      if (idx !== -1) playSongAtIndex(idx);
                     }}
                   >
                     <Ionicons name="play" size={16} color="#fff" />
@@ -1821,7 +2297,7 @@ function SonothecaMobileApp() {
                           borderColor: isActive ? accent.accent : surface.border,
                         },
                       ]}
-                      onPress={() => setCurrentSongIndex(song.originalIndex)}
+                      onPress={() => playSongAtIndex(song.originalIndex)}
                       onLongPress={() => setActionSong(song)}
                     >
                       <Text
@@ -1927,87 +2403,84 @@ function SonothecaMobileApp() {
           ) : (
             <>
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                <Text style={{ fontSize: 22, fontWeight: "800", color: surface.text }}>
-                  {collectionsSubMode === "artists" ? "Thống kê Ca sĩ" : "Bộ sưu tập"}
-                </Text>
-                {collectionsSubMode === "collections" && (
-                  <Pressable
-                    style={[styles.addMusicBtn, { backgroundColor: accent.accent }]}
-                    onPress={() => {
-                      setEditingCollection(null);
-                      setCollectionModalOpen(true);
-                    }}
-                  >
-                    <Ionicons name="add" size={17} color="#fff" />
-                    <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>Tạo mới</Text>
-                  </Pressable>
-                )}
+                <View>
+                  <Text style={{ fontSize: 22, fontWeight: "800", color: surface.text }}>Bộ sưu tập</Text>
+                  <Text style={{ fontSize: 12, color: surface.textMuted, marginTop: 1 }}>
+                    {allCollections.length} bộ sưu tập • {artistStats.filter((a) => a.name !== "Nghệ sĩ chưa rõ").length} nghệ sĩ
+                  </Text>
+                </View>
+                <Pressable
+                  style={[styles.addMusicBtn, { backgroundColor: accent.accent }]}
+                  onPress={() => {
+                    setEditingCollection(null);
+                    setCollectionModalOpen(true);
+                  }}
+                >
+                  <Ionicons name="add" size={17} color="#fff" />
+                  <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>Tạo mới</Text>
+                </Pressable>
               </View>
 
-              {/* Mode Switcher: Album & Playlist | Ca sĩ */}
-              <View style={[styles.subModeSwitch, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+              {/* Single Clean Editorial Category Strip (Albums/Playlists + Artists unified!) */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6, paddingBottom: 2 }}
+              >
+                {[{ id: "all", label: "Tất cả" }, ...COLLECTION_TYPES].map((ct) => {
+                  const active = collectionsSubMode === "collections" && colTypeFilter === ct.id;
+                  return (
+                    <Pressable
+                      key={ct.id}
+                      style={[
+                        styles.editorialChip,
+                        {
+                          backgroundColor: active ? accent.soft : "transparent",
+                          borderColor: active ? accent.accent : surface.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        setCollectionsSubMode("collections");
+                        setColTypeFilter(ct.id);
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: active ? accent.accent : surface.textSec,
+                          fontWeight: active ? "800" : "600",
+                          fontSize: 13,
+                        }}
+                      >
+                        {ct.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
                 <Pressable
                   style={[
-                    styles.subModeBtn,
-                    collectionsSubMode === "collections" && { backgroundColor: accent.accent },
-                  ]}
-                  onPress={() => setCollectionsSubMode("collections")}
-                >
-                  <Text
-                    style={{
-                      color: collectionsSubMode === "collections" ? "#fff" : surface.textSec,
-                      fontWeight: "700",
-                      fontSize: 13,
-                    }}
-                  >
-                    Album & Playlist ({allCollections.length})
-                  </Text>
-                </Pressable>
-                <Pressable
-                  style={[
-                    styles.subModeBtn,
-                    collectionsSubMode === "artists" && { backgroundColor: accent.accent },
+                    styles.editorialChip,
+                    {
+                      backgroundColor: collectionsSubMode === "artists" ? accent.accent : "transparent",
+                      borderColor: collectionsSubMode === "artists" ? accent.accent : surface.border,
+                    },
                   ]}
                   onPress={() => setCollectionsSubMode("artists")}
                 >
                   <Text
                     style={{
                       color: collectionsSubMode === "artists" ? "#fff" : surface.textSec,
-                      fontWeight: "700",
+                      fontWeight: collectionsSubMode === "artists" ? "800" : "600",
                       fontSize: 13,
                     }}
                   >
-                    Ca sĩ ({artistStats.length})
+                    Ca sĩ{artistStats.length > 0 ? ` (${artistStats.length})` : ""}
                   </Text>
                 </Pressable>
-              </View>
+              </ScrollView>
 
               {collectionsSubMode === "artists" ? (
                 <>
-                  {/* Artist Statistics Summary Row */}
-                  {artistStats.length > 0 && (
-                    <View style={{ flexDirection: "row", gap: 8 }}>
-                      <View style={[styles.statMiniCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
-                        <Text style={{ color: surface.textMuted, fontSize: 10.5, fontWeight: "700" }}>CA SĨ</Text>
-                        <Text style={{ color: surface.text, fontSize: 18, fontWeight: "800" }}>
-                          {artistStats.filter((a) => a.name !== "Nghệ sĩ chưa rõ").length}
-                        </Text>
-                      </View>
-                      <View style={[styles.statMiniCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
-                        <Text style={{ color: surface.textMuted, fontSize: 10.5, fontWeight: "700" }}>BÀI HÁT</Text>
-                        <Text style={{ color: surface.text, fontSize: 18, fontWeight: "800" }}>
-                          {playlist.length}
-                        </Text>
-                      </View>
-                      <View style={[styles.statMiniCard, { backgroundColor: surface.elevated, borderColor: surface.border, flex: 1.5 }]}>
-                        <Text style={{ color: surface.textMuted, fontSize: 10.5, fontWeight: "700" }}>NHIỀU NHẤT</Text>
-                        <Text numberOfLines={1} style={{ color: accent.accent, fontSize: 13.5, fontWeight: "800", marginTop: 3 }}>
-                          {topArtist ? `${topArtist.name} (${topArtist.songCount})` : "—"}
-                        </Text>
-                      </View>
-                    </View>
-                  )}
-
                   {artistStats.length > 0 && (
                     <View style={[styles.searchBox, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
                       <Ionicons name="search" size={16} color={surface.textMuted} />
@@ -2015,7 +2488,7 @@ function SonothecaMobileApp() {
                         style={[styles.searchInput, { color: surface.text }]}
                         value={artistSearch}
                         onChangeText={setArtistSearch}
-                        placeholder="Tìm tên ca sĩ hoặc thể loại..."
+                        placeholder="Tìm nghệ sĩ..."
                         placeholderTextColor={surface.textMuted}
                       />
                       {!!artistSearch && (
@@ -2026,69 +2499,106 @@ function SonothecaMobileApp() {
                     </View>
                   )}
 
+                  {/* Warm Featured Artist Spotlight */}
+                  {!artistSearch.trim() && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
+                    <Pressable
+                      style={[
+                        styles.artistSpotlightCard,
+                        { backgroundColor: surface.elevated, borderColor: surface.border },
+                      ]}
+                      onPress={() => setSelectedArtistKey(topArtist.key)}
+                    >
+                      <View style={[styles.artistSpotlightAvatar, { backgroundColor: accent.accent }]}>
+                        {topArtist.displayAvatar ? (
+                          <Image source={{ uri: topArtist.displayAvatar }} style={styles.coverImg} />
+                        ) : (
+                          <Text style={{ color: "#fff", fontSize: 28, fontWeight: "800" }}>
+                            {(topArtist.name || "?")[0].toUpperCase()}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={{ color: accent.accent, fontSize: 10, fontWeight: "800", letterSpacing: 1 }}>
+                          NGHỆ SĨ NỔI BẬT
+                        </Text>
+                        <Text numberOfLines={1} style={{ color: surface.text, fontSize: 18, fontWeight: "800", marginTop: 2 }}>
+                          {topArtist.name}
+                        </Text>
+                        <Text style={{ color: surface.textSec, fontSize: 12.5, marginTop: 2 }}>
+                          {topArtist.songCount} bản nhạc
+                          {topArtist.albumCount > 0 ? ` • ${topArtist.albumCount} album` : ""}
+                        </Text>
+                        <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
+                          {topArtist.songs.length > 0 && (
+                            <Pressable
+                              style={[styles.miniPillAction, { backgroundColor: accent.accent }]}
+                              onPress={(e) => {
+                                e.stopPropagation();
+                                playSongAtIndex(topArtist.songs[0].originalIndex);
+                              }}
+                            >
+                              <Ionicons name="play" size={13} color="#fff" />
+                              <Text style={{ color: "#fff", fontSize: 12, fontWeight: "800" }}>Phát ngay</Text>
+                            </Pressable>
+                          )}
+                          <Pressable
+                            style={[styles.miniPillAction, { backgroundColor: surface.surface }]}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              setEditingArtist(topArtist);
+                            }}
+                          >
+                            <Ionicons name="create-outline" size={13} color={surface.text} />
+                            <Text style={{ color: surface.text, fontSize: 12, fontWeight: "700" }}>Sửa</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    </Pressable>
+                  )}
+
                   {filteredArtists.length === 0 ? (
                     <View style={styles.emptyWrap}>
                       <Ionicons name="people-outline" size={44} color={accent.accent} />
-                      <Text style={[styles.emptyTitle, { color: surface.text }]}>Chưa có dữ liệu ca sĩ</Text>
+                      <Text style={[styles.emptyTitle, { color: surface.text }]}>Chưa có nghệ sĩ nào</Text>
                       <Text style={[styles.emptyDesc, { color: surface.textSec }]}>
-                        Thêm nhạc vào thư viện để tự động thống kê bài hát theo từng nghệ sĩ.
+                        Thêm nhạc vào thư viện để Sonotheca tự động sắp xếp chân dung theo từng ca sĩ.
                       </Text>
                     </View>
                   ) : (
-                    <View style={{ gap: 8 }}>
+                    <View style={styles.artistPortraitGrid}>
                       {filteredArtists.map((art) => (
                         <Pressable
                           key={art.key}
-                          style={[
-                            styles.artistRowCard,
-                            { backgroundColor: surface.elevated, borderColor: surface.border },
-                          ]}
+                          style={styles.artistPortraitItem}
                           onPress={() => setSelectedArtistKey(art.key)}
                         >
-                          <View style={[styles.artistRowAvatar, { backgroundColor: accent.accent }]}>
-                            {art.displayAvatar ? (
-                              <Image source={{ uri: art.displayAvatar }} style={styles.coverImg} />
-                            ) : (
-                              <Text style={{ color: "#fff", fontSize: 18, fontWeight: "800" }}>
-                                {(art.name || "?")[0].toUpperCase()}
-                              </Text>
-                            )}
-                          </View>
-
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text numberOfLines={1} style={{ color: surface.text, fontWeight: "800", fontSize: 15 }}>
-                              {art.name}
-                            </Text>
-                            <Text numberOfLines={1} style={{ color: surface.textSec, fontSize: 12, marginTop: 2 }}>
-                              {art.songCount} bài hát
-                              {art.albumCount > 0 ? ` • ${art.albumCount} album` : ""}
-                              {art.totalDuration > 0
-                                ? ` • ${Math.max(1, Math.round(art.totalDuration / 60))} phút`
-                                : ""}
-                            </Text>
-                          </View>
-
-                          <Pressable
-                            style={[styles.rowIconBtn, { backgroundColor: surface.surface }]}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              setEditingArtist(art);
-                            }}
-                          >
-                            <Ionicons name="create-outline" size={17} color={surface.text} />
-                          </Pressable>
-
-                          {art.songs.length > 0 && (
+                          <View style={styles.artistPortraitWrap}>
+                            <View style={[styles.artistPortraitCircle, { backgroundColor: accent.accent }]}>
+                              {art.displayAvatar ? (
+                                <Image source={{ uri: art.displayAvatar }} style={styles.coverImg} />
+                              ) : (
+                                <Text style={{ color: "#fff", fontSize: 30, fontWeight: "800" }}>
+                                  {(art.name || "?")[0].toUpperCase()}
+                                </Text>
+                              )}
+                            </View>
                             <Pressable
-                              style={[styles.rowIconBtn, { backgroundColor: accent.soft }]}
+                              style={[styles.artistPortraitEditBtn, { backgroundColor: surface.elevated, borderColor: surface.border }]}
                               onPress={(e) => {
                                 e.stopPropagation();
-                                setCurrentSongIndex(art.songs[0].originalIndex);
+                                setEditingArtist(art);
                               }}
                             >
-                              <Ionicons name="play" size={16} color={accent.accent} />
+                              <Ionicons name="create-outline" size={13} color={surface.text} />
                             </Pressable>
-                          )}
+                          </View>
+
+                          <Text numberOfLines={1} style={{ color: surface.text, fontWeight: "700", fontSize: 14, textAlign: "center" }}>
+                            {art.name}
+                          </Text>
+                          <Text numberOfLines={1} style={{ color: surface.textMuted, fontSize: 11.5, textAlign: "center" }}>
+                            {art.songCount} bài{art.albumCount > 0 ? ` • ${art.albumCount} album` : ""}
+                          </Text>
                         </Pressable>
                       ))}
                     </View>
@@ -2096,30 +2606,7 @@ function SonothecaMobileApp() {
                 </>
               ) : (
                 <>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                {[{ id: "all", label: "Tất cả" }, ...COLLECTION_TYPES].map((ct) => {
-                  const active = colTypeFilter === ct.id;
-                  return (
-                    <Pressable
-                      key={ct.id}
-                      style={[
-                        styles.chipBtn,
-                        {
-                          backgroundColor: active ? accent.soft : surface.elevated,
-                          borderColor: active ? accent.accent : surface.border,
-                        },
-                      ]}
-                      onPress={() => setColTypeFilter(ct.id)}
-                    >
-                      <Text style={{ color: active ? accent.accent : surface.textSec, fontWeight: "700", fontSize: 12.5 }}>
-                        {ct.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-
-              {allCollections.length === 0 ? (
+                  {allCollections.length === 0 ? (
                 <View style={styles.emptyWrap}>
                   <Ionicons name="albums-outline" size={44} color={accent.accent} />
                   <Text style={[styles.emptyTitle, { color: surface.text }]}>Chưa có Playlist / Album</Text>
@@ -2198,6 +2685,78 @@ function SonothecaMobileApp() {
               </View>
             </View>
 
+            {/* Warm Editorial Listening Recap ("Góc nghe của bạn") */}
+            {listeningRecap && (
+              <View
+                style={[
+                  styles.recapCard,
+                  { backgroundColor: surface.elevated, borderColor: surface.border },
+                ]}
+              >
+                <View style={{ gap: 2 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <Text style={{ color: accent.accent, fontSize: 10, fontWeight: "800", letterSpacing: 1.1 }}>
+                      GÓC NGHE CỦA BẠN
+                    </Text>
+                    <Pressable onPress={() => setActiveTab("stats")}>
+                      <Text style={{ color: accent.accent, fontSize: 11.5, fontWeight: "700" }}>
+                        Thống kê & lịch sử →
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <Text style={{ color: surface.text, fontSize: 16, fontWeight: "800" }}>
+                    {listeningRecap.totalMinutes >= 60
+                      ? `${Math.floor(listeningRecap.totalMinutes / 60)} giờ ${listeningRecap.totalMinutes % 60} phút đắm chìm`
+                      : `${listeningRecap.totalMinutes} phút đắm chìm`}{" "}
+                    <Text style={{ color: surface.textSec, fontSize: 12.5, fontWeight: "600" }}>
+                      • {listeningRecap.totalPlays} lượt phát
+                    </Text>
+                  </Text>
+                  {listeningRecap.mostPlayedArtist && (
+                    <Text style={{ color: surface.textSec, fontSize: 12 }}>
+                      Nghe nhiều nhất:{" "}
+                      <Text style={{ color: surface.text, fontWeight: "700" }}>
+                        {listeningRecap.mostPlayedArtist.name}
+                      </Text>
+                    </Text>
+                  )}
+                </View>
+
+                {listeningRecap.topTrack && (
+                  <Pressable
+                    style={[
+                      styles.recapTopRow,
+                      { backgroundColor: surface.surface, borderColor: surface.border },
+                    ]}
+                    onPress={() => playSongAtIndex(listeningRecap.topTrack.idx)}
+                  >
+                    <View style={[styles.trackArt, { width: 42, height: 42, backgroundColor: accent.accent }]}>
+                      {listeningRecap.topTrack.song.metadata?.picture ? (
+                        <Image
+                          source={{ uri: listeningRecap.topTrack.song.metadata.picture }}
+                          style={styles.coverImg}
+                        />
+                      ) : (
+                        <SonothecaLogo size={20} />
+                      )}
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ color: accent.accent, fontSize: 10.5, fontWeight: "700" }}>
+                        Bài nghe nhiều nhất • {listeningRecap.topTrack.plays} lượt
+                      </Text>
+                      <Text numberOfLines={1} style={{ color: surface.text, fontSize: 13.5, fontWeight: "700" }}>
+                        {listeningRecap.topTrack.song.metadata?.title ||
+                          listeningRecap.topTrack.song.name}
+                      </Text>
+                    </View>
+                    <View style={[styles.recapPlayCircle, { backgroundColor: accent.accent }]}>
+                      <Ionicons name="play" size={14} color="#fff" style={{ marginLeft: 1.5 }} />
+                    </View>
+                  </Pressable>
+                )}
+              </View>
+            )}
+
             {likedSongs.length > 0 && (
               <>
                 <View style={{ flexDirection: "row", gap: 8 }}>
@@ -2207,7 +2766,7 @@ function SonothecaMobileApp() {
                       const first = likedSongs[0];
                       if (!first) return;
                       setShuffle(false);
-                      setCurrentSongIndex(first.originalIndex);
+                      playSongAtIndex(first.originalIndex);
                       setUpNextIds(likedSongs.slice(1).map((s) => s.id));
                       showToast(`Đang phát ${likedSongs.length} bài hát yêu thích`);
                     }}
@@ -2228,7 +2787,7 @@ function SonothecaMobileApp() {
                       if (!likedSongs.length) return;
                       const shuffled = [...likedSongs].sort(() => Math.random() - 0.5);
                       setShuffle(true);
-                      setCurrentSongIndex(shuffled[0].originalIndex);
+                      playSongAtIndex(shuffled[0].originalIndex);
                       setUpNextIds(shuffled.slice(1).map((s) => s.id));
                       showToast("Đang phát ngẫu nhiên danh sách Yêu thích");
                     }}
@@ -2296,7 +2855,7 @@ function SonothecaMobileApp() {
                         borderColor: isActive ? accent.accent : surface.border,
                       },
                     ]}
-                    onPress={() => setCurrentSongIndex(item.originalIndex)}
+                    onPress={() => playSongAtIndex(item.originalIndex)}
                     onLongPress={() => setActionSong(item)}
                   >
                     <View style={[styles.trackArt, { backgroundColor: accent.accent }]}>
@@ -2355,7 +2914,29 @@ function SonothecaMobileApp() {
         </View>
       )}
 
-      {/* TAB 4: SETTINGS */}
+      {/* TAB 4: LISTENING STATS & HISTORY */}
+      {!(nowPlayingOpen && currentSong) && activeTab === "stats" && (
+        <StatsTabView
+          playlist={playlist}
+          playStats={playStats}
+          artistProfiles={artistProfiles}
+          currentSongIndex={currentSongIndex}
+          onPlaySong={(idx) => playSongAtIndex(idx)}
+          onPlaySequence={handlePlaySequence}
+          onJumpToArtist={(artistName) => {
+            setFilterArtist(artistName);
+            setActiveTab("library");
+          }}
+          onRemoveHistoryItem={handleRemoveHistoryItem}
+          onClearHistory={requestClearHistory}
+          onResetStats={requestResetStats}
+          onGoToLibrary={() => setActiveTab("library")}
+          surface={surface}
+          accent={accent}
+        />
+      )}
+
+      {/* TAB 5: SETTINGS */}
       {!(nowPlayingOpen && currentSong) && activeTab === "settings" && (
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 150, gap: 16 }}>
           <Text style={{ fontSize: 22, fontWeight: "800", color: surface.text }}>Cài đặt & Hiệu ứng</Text>
@@ -2519,6 +3100,43 @@ function SonothecaMobileApp() {
               </Text>
             </Pressable>
           </View>
+
+          {/* Smart Deduplication & Cross-Device Backup (.sonotheca.json) */}
+          <View style={[styles.setCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+            <Text style={[styles.setTitle, { color: surface.text }]}>Lọc trùng & Sao lưu (.sonotheca.json)</Text>
+            <Text style={{ color: surface.textSec, fontSize: 12.5, lineHeight: 18 }}>
+              Dọn sạch bài hát trùng lặp hoặc xuất/nhập toàn bộ bộ sưu tập, yêu thích, hồ sơ ca sĩ và thống kê nghe giữa Web và Mobile.
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+              <Pressable
+                style={[styles.chipBtn, { backgroundColor: accent.soft, borderColor: accent.accent }]}
+                onPress={handleScanRemoveDuplicates}
+              >
+                <Ionicons name="sparkles-outline" size={15} color={accent.accent} />
+                <Text style={{ color: accent.accent, fontWeight: "700", fontSize: 12.5 }}>
+                  Quét bài trùng
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[styles.chipBtn, { backgroundColor: surface.surface, borderColor: surface.border }]}
+                onPress={handleExportBackup}
+              >
+                <Ionicons name="share-outline" size={15} color={surface.text} />
+                <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                  Xuất sao lưu
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[styles.chipBtn, { backgroundColor: surface.surface, borderColor: surface.border }]}
+                onPress={handleImportBackup}
+              >
+                <Ionicons name="download-outline" size={15} color={surface.text} />
+                <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                  Nhập bản lưu
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         </ScrollView>
       )}
 
@@ -2536,12 +3154,13 @@ function SonothecaMobileApp() {
             ]}
             onPress={() => setNowPlayingOpen(true)}
           >
-            {/* Signature Vinyl-Sleeve Cover Stage (100% Opaque Cover + Emerging Spinning Vinyl!) */}
-            <View style={[styles.miniSleeveStage, { marginRight: isPlaying ? 18 : 6 }]}>
+            {/* Signature Vinyl-Sleeve Cover Stage (Fixed 64px slot = ZERO horizontal text shift on Play/Pause!) */}
+            <View style={styles.miniSleeveStage}>
               <Animated.View
                 style={[
                   styles.miniVinylDisc,
                   {
+                    opacity: miniDiscOpacity,
                     transform: [{ translateX: miniDiscTranslateX }, { rotate: miniRotate }],
                   },
                 ]}
@@ -2668,6 +3287,7 @@ function SonothecaMobileApp() {
               activeIcon: "heart",
               badge: likedIds.length > 0 ? likedIds.length : 0,
             },
+            { key: "stats", label: "Thống kê", icon: "bar-chart-outline", activeIcon: "bar-chart" },
             { key: "settings", label: "Cài đặt", icon: "settings-outline", activeIcon: "settings" },
           ].map((tab) => {
             const active = activeTab === tab.key;
@@ -3004,17 +3624,10 @@ function SonothecaMobileApp() {
                   <Text style={{ color: surface.text, fontSize: 15, fontWeight: "800" }}>
                     Lời bài hát
                   </Text>
-                  {parsedLyrics.lines.length > 0 && (
-                    <View style={[styles.miniFilterBtn, { backgroundColor: accent.soft, paddingVertical: 3 }]}>
-                      <Text style={{ color: accent.accent, fontSize: 10.5, fontWeight: "800" }}>
-                        {parsedLyrics.hasTimestamps ? "Đồng bộ .LRC" : "Văn bản"}
-                      </Text>
-                    </View>
-                  )}
                 </View>
                 <Pressable
                   style={[styles.miniFilterBtn, { backgroundColor: surface.surface }]}
-                  onPress={() => setEditingSong(currentSong)}
+                  onPress={() => openSongEditor(currentSong, "lyrics")}
                 >
                   <Text style={{ color: surface.text, fontSize: 12, fontWeight: "700" }}>
                     {parsedLyrics.lines.length > 0 ? "Sửa lời" : "+ Thêm lời"}
@@ -3047,19 +3660,13 @@ function SonothecaMobileApp() {
                         }}
                         disabled={line.time === null}
                         onPress={() => line.time !== null && player.seekTo(line.time).catch(() => {})}
-                        style={[
-                          styles.npLyricRow,
-                          active && {
-                            backgroundColor: accent.soft,
-                            borderLeftColor: accent.accent,
-                          },
-                        ]}
+                        style={styles.npLyricRow}
                       >
                         <Text
                           style={{
-                            fontSize: 15,
+                            fontSize: 15.5,
                             fontWeight: active ? "800" : "500",
-                            lineHeight: 22,
+                            lineHeight: 23,
                             color: active
                               ? accent.accent
                               : past
@@ -3136,7 +3743,7 @@ function SonothecaMobileApp() {
                         onPress={() => {
                           const targetIdx = playlist.findIndex((x) => x.id === s.id);
                           setUpNextIds((prev) => prev.filter((_, i) => i !== idx));
-                          if (targetIdx !== -1) setCurrentSongIndex(targetIdx);
+                          if (targetIdx !== -1) playSongAtIndex(targetIdx);
                           setQueueSheetOpen(false);
                         }}
                       >
@@ -3183,7 +3790,7 @@ function SonothecaMobileApp() {
                     <Pressable
                       style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
                       onPress={() => {
-                        setCurrentSongIndex(s.originalIndex);
+                        playSongAtIndex(s.originalIndex);
                         setQueueSheetOpen(false);
                       }}
                     >
@@ -3247,7 +3854,7 @@ function SonothecaMobileApp() {
                     icon: "play",
                     label: "Phát ngay",
                     onPress: () => {
-                      setCurrentSongIndex(actionSong.originalIndex);
+                      playSongAtIndex(actionSong.originalIndex);
                       setActionSong(null);
                     },
                   },
@@ -3361,14 +3968,18 @@ function SonothecaMobileApp() {
         accent={accent}
       />
 
-      {/* Song Metadata & Lyrics Editor Modal */}
+      {/* Song Metadata & Spacious Lyrics Studio Modal */}
       <SongEditModal
         visible={Boolean(editingSong)}
         song={editingSong}
+        initialTab={editingSongTab}
         suggestions={suggestions}
         currentTime={currentTime}
         onSave={handleSaveSongMeta}
-        onClose={() => setEditingSong(null)}
+        onClose={() => {
+          setEditingSong(null);
+          setEditingSongTab("info");
+        }}
         surface={surface}
         accent={accent}
       />
@@ -3691,6 +4302,77 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: "rgba(255,255,255,0.28)",
   },
+  editorialChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  artistSpotlightCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    padding: 16,
+    borderRadius: 24,
+    borderWidth: 1,
+  },
+  artistSpotlightAvatar: {
+    width: 82,
+    height: 82,
+    borderRadius: 41,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "rgba(255,255,255,0.28)",
+  },
+  miniPillAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  artistPortraitGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: 18,
+  },
+  artistPortraitItem: {
+    width: "48%",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+  },
+  artistPortraitWrap: {
+    position: "relative",
+    width: 102,
+    height: 102,
+  },
+  artistPortraitCircle: {
+    width: 102,
+    height: 102,
+    borderRadius: 51,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "rgba(255,255,255,0.22)",
+  },
+  artistPortraitEditBtn: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   artistHeroAvatar: {
     width: 116,
     height: 116,
@@ -3957,7 +4639,7 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   miniSleeveStage: {
-    width: 46,
+    width: 64,
     height: 46,
     position: "relative",
     justifyContent: "center",
@@ -4097,5 +4779,72 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 14,
     paddingVertical: 13,
+  },
+  importProgressCard: {
+    marginHorizontal: 14,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 7,
+  },
+  importProgressTrack: {
+    height: 5,
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  importProgressFill: {
+    height: "100%",
+    borderRadius: 999,
+  },
+  alphaIndexRail: {
+    position: "absolute",
+    right: 3,
+    top: 8,
+    bottom: 132,
+    justifyContent: "center",
+    alignItems: "center",
+    zIndex: 12,
+  },
+  alphaIndexPill: {
+    paddingVertical: 5,
+    paddingHorizontal: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: "center",
+    gap: 1,
+  },
+  alphaIndexItem: {
+    paddingHorizontal: 4,
+    paddingVertical: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  alphaIndexText: {
+    fontSize: 9.5,
+    fontWeight: "800",
+  },
+  recapCard: {
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 11,
+  },
+  recapTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    padding: 8,
+    paddingRight: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  recapPlayCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

@@ -36,6 +36,8 @@ export default function FooterPlayer({
   prevSong,
   isPlaying,
   setIsPlaying,
+  autoPlayEnabledRef,
+  playRequestTick = 0,
   shuffle,
   setShuffle,
   repeatMode,
@@ -45,6 +47,8 @@ export default function FooterPlayer({
   onToggleLike,
   onOpenNowPlaying,
   isNowPlayingOpen,
+  onFocusSearch,
+  crossfadeSec = 0,
   onTimeSync,
   seekRef,
   analyserRef,
@@ -358,18 +362,36 @@ export default function FooterPlayer({
       setDuration(dur);
       setCurrentTime(0);
       onTimeSyncRef.current?.(0, dur);
-      ensureAudioGraph();
-      audio
-        .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => setIsPlaying(false));
+      if (autoPlayEnabledRef?.current) {
+        ensureAudioGraph();
+        audio
+          .play()
+          .then(() => setIsPlaying(true))
+          .catch(() => setIsPlaying(false));
+      } else {
+        setIsPlaying(false);
+      }
     };
 
     audio.addEventListener("loadedmetadata", handleLoadedMetadata);
     return () => {
       audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
     };
-  }, [currentSongId, currentSongUrl, setIsPlaying, ensureAudioGraph]);
+  }, [currentSongId, currentSongUrl, setIsPlaying, ensureAudioGraph, autoPlayEnabledRef]);
+
+  // If the user explicitly clicked the already-loaded (paused) track, start playing immediately
+  useEffect(() => {
+    if (!playRequestTick) return;
+    const audio = audioRef.current;
+    if (!audio || !currentSongId) return;
+    if (loadedSongIdRef.current === currentSongId && audio.paused && audio.readyState >= 1) {
+      ensureAudioGraph();
+      audio
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => setIsPlaying(false));
+    }
+  }, [playRequestTick, currentSongId, ensureAudioGraph, setIsPlaying]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -393,6 +415,30 @@ export default function FooterPlayer({
       const d = Number.isFinite(audio.duration) ? audio.duration : duration;
       setCurrentTime(t);
       onTimeSyncRef.current?.(t, d);
+
+      // Smooth Crossfade volume envelope (fade-in at start & fade-out near end)
+      if (crossfadeSec > 0 && d > crossfadeSec * 2 + 2) {
+        const baseVol = isMuted ? 0 : volume;
+        let factor = 1;
+        if (t < crossfadeSec) {
+          factor = Math.max(0.08, t / crossfadeSec);
+        } else if (d - t < crossfadeSec) {
+          factor = Math.max(0.08, (d - t) / crossfadeSec);
+        }
+        audio.volume = Math.max(0, Math.min(1, baseVol * factor));
+      }
+
+      if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && d > 0) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: d,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.min(d, Math.max(0, t)),
+          });
+        } catch {
+          // ignore unsupported position state
+        }
+      }
     };
 
     const handlePlay = () => {
@@ -410,12 +456,13 @@ export default function FooterPlayer({
       audio.removeEventListener("play", handlePlay);
       audio.removeEventListener("pause", handlePause);
     };
-  }, [duration, setIsPlaying, ensureAudioGraph]);
+  }, [duration, setIsPlaying, ensureAudioGraph, crossfadeSec, volume, isMuted]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentSong) return;
     if (audio.paused) {
+      if (autoPlayEnabledRef) autoPlayEnabledRef.current = true;
       ensureAudioGraph();
       audio
         .play()
@@ -425,7 +472,7 @@ export default function FooterPlayer({
       audio.pause();
       setIsPlaying(false);
     }
-  }, [currentSong, setIsPlaying, ensureAudioGraph]);
+  }, [currentSong, setIsPlaying, ensureAudioGraph, autoPlayEnabledRef]);
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -444,6 +491,18 @@ export default function FooterPlayer({
     setCurrentTime(time);
     onTimeSyncRef.current?.(time, duration);
   };
+
+  const seekDirectly = useCallback(
+    (sec) => {
+      const audio = audioRef.current;
+      if (!audio || !currentSong) return;
+      const clamped = Math.max(0, Math.min(audio.duration || duration || 0, sec));
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+      onTimeSyncRef.current?.(clamped, audio.duration || duration);
+    },
+    [currentSong, duration]
+  );
 
   const handleVolumeChange = (e) => {
     const val = Number(e.target.value);
@@ -515,16 +574,30 @@ export default function FooterPlayer({
         navigator.mediaSession.setActionHandler("pause", () => togglePlay());
         navigator.mediaSession.setActionHandler("previoustrack", () => handlePrevClick());
         navigator.mediaSession.setActionHandler("nexttrack", () => nextSong(false));
+        navigator.mediaSession.setActionHandler("seekto", (details) => {
+          if (typeof details.seekTime === "number") seekDirectly(details.seekTime);
+        });
+        navigator.mediaSession.setActionHandler("seekbackward", (details) => {
+          const step = details.seekOffset || 10;
+          seekDirectly(Math.max(0, (audioRef.current?.currentTime || 0) - step));
+        });
+        navigator.mediaSession.setActionHandler("seekforward", (details) => {
+          const step = details.seekOffset || 10;
+          seekDirectly(Math.min(duration || 0, (audioRef.current?.currentTime || 0) + step));
+        });
       } catch {
         // Ignore on unsupported environments
       }
     }
-  }, [currentSong, isPlaying, songTitle, songArtist, songAlbum, songPicture, togglePlay, handlePrevClick, nextSong]);
+  }, [currentSong, isPlaying, songTitle, songArtist, songAlbum, songPicture, duration, togglePlay, handlePrevClick, nextSong, seekDirectly]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) {
         return;
       }
 
@@ -541,14 +614,27 @@ export default function FooterPlayer({
         const nextTime = Math.max(0, (audioRef.current.currentTime || 0) - 5);
         audioRef.current.currentTime = nextTime;
         setCurrentTime(nextTime);
+      } else if (e.code === "ArrowUp") {
+        e.preventDefault();
+        setIsMuted(false);
+        setVolume((v) => Math.min(1, Math.round((v + 0.05) * 100) / 100));
+      } else if (e.code === "ArrowDown") {
+        e.preventDefault();
+        setVolume((v) => Math.max(0, Math.round((v - 0.05) * 100) / 100));
       } else if (e.key?.toLowerCase() === "m") {
         toggleMute();
+      } else if (e.key?.toLowerCase() === "l" && currentSong) {
+        e.preventDefault();
+        onOpenNowPlaying?.();
+      } else if (e.key === "/") {
+        e.preventDefault();
+        onFocusSearch?.();
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentSong, duration, togglePlay, toggleMute]);
+  }, [currentSong, duration, togglePlay, toggleMute, onOpenNowPlaying, onFocusSearch]);
 
   const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const effectiveVolume = isMuted ? 0 : volume;
@@ -584,15 +670,6 @@ export default function FooterPlayer({
     } else if (dy < -45 && Math.abs(dy) > Math.abs(dx)) {
       setMobileSheetOpen(true);
     }
-  };
-
-  const seekDirectly = (sec) => {
-    const audio = audioRef.current;
-    if (!audio || !currentSong) return;
-    const clamped = Math.max(0, Math.min(audio.duration || duration || 0, sec));
-    audio.currentTime = clamped;
-    setCurrentTime(clamped);
-    onTimeSyncRef.current?.(clamped, audio.duration || duration);
   };
 
   const repeatTitle =

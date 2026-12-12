@@ -42,19 +42,23 @@ export default function SmartSelect({
       openUpward
         ? {
             position: "fixed",
+            top: "auto",
+            right: "auto",
             left,
             bottom: window.innerHeight - rect.top + 6,
             width,
             maxHeight,
-            zIndex: 420,
+            zIndex: 900,
           }
         : {
             position: "fixed",
+            bottom: "auto",
+            right: "auto",
             left,
             top: rect.bottom + 6,
             width,
             maxHeight,
-            zIndex: 420,
+            zIndex: 900,
           }
     );
   }, []);

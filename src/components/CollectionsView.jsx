@@ -168,7 +168,7 @@ export default function CollectionsView({
             artist: formatMultiValues(song.metadata?.artists || song.metadata?.artist),
             releaseDate: song.metadata?.releaseDate || song.metadata?.year || "",
             cover: song.metadata?.picture || null,
-            description: "Tự động gom từ thẻ Album của bài hát — nhấn Chỉnh sửa để đặt ảnh bìa riêng.",
+            description: "",
             songIds: [],
           });
         }
@@ -393,7 +393,7 @@ export default function CollectionsView({
                 <div className="track-cell-end">
                   <button
                     type="button"
-                    className="track-row__action"
+                    className="track-row__action track-row__action--edit"
                     onClick={(e) => {
                       e.stopPropagation();
                       onEditSong?.(song);
@@ -405,7 +405,7 @@ export default function CollectionsView({
                   </button>
                   <button
                     type="button"
-                    className={`track-row__action ${isLiked ? "track-row__action--liked" : ""}`}
+                    className={`track-row__action track-row__action--heart ${isLiked ? "track-row__action--liked" : ""}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleLike(song.id);
@@ -680,7 +680,7 @@ export default function CollectionsView({
 
                       <button
                         type="button"
-                        className="track-row__action"
+                        className="track-row__action track-row__action--edit"
                         onClick={(e) => {
                           e.stopPropagation();
                           onEditSong?.(song);
@@ -693,7 +693,7 @@ export default function CollectionsView({
 
                       <button
                         type="button"
-                        className={`track-row__action ${isLiked ? "track-row__action--liked" : ""}`}
+                        className={`track-row__action track-row__action--heart ${isLiked ? "track-row__action--liked" : ""}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleLike(song.id);
@@ -710,7 +710,7 @@ export default function CollectionsView({
                       {!activeCollection.isVirtual && (
                         <button
                           type="button"
-                          className="track-row__action"
+                          className="track-row__action track-row__action--heart"
                           onClick={(e) => {
                             e.stopPropagation();
                             onRemoveSongsFromCollection(activeCollection.id, [song.id]);
@@ -750,84 +750,30 @@ export default function CollectionsView({
     );
   }
 
-  // GALLERY OVERVIEW OF ALL PLAYLISTS / ALBUMS & ARTISTS STATISTICS
+  // GALLERY OVERVIEW OF ALL PLAYLISTS / ALBUMS & EDITORIAL ARTISTS GALLERY
+  const namedArtistCount = artistStats.filter((a) => a.name !== "Nghệ sĩ chưa rõ").length;
+
   return (
     <section className="playlist-page">
-      <div className="playlist-toolbar">
+      {/* Unified Editorial Header (Fixed Rhythm — Zero Height Jump When Switching Views!) */}
+      <div className="playlist-toolbar collections-editorial-head">
         <div className="playlist-heading">
-          <h1 className="playlist-heading__title">
-            {sectionMode === "artists" ? "Thống kê Ca sĩ" : "Bộ sưu tập"}
-            <span className="playlist-heading__count">
-              {sectionMode === "artists" ? artistStats.length : allItems.length}
-            </span>
-          </h1>
+          <h1 className="playlist-heading__title">Bộ sưu tập</h1>
           <p className="playlist-heading__sub">
-            {sectionMode === "artists"
-              ? "Thống kê số bài hát theo từng ca sĩ • Chỉnh sửa tên/ảnh ca sĩ và lưu trực tiếp vào tệp .mp3"
-              : "Tổ chức Playlist, Album, EP, Single với ảnh bìa riêng biệt và thứ tự bài hát tùy ý"}
+            {allItems.length} album & playlist • {namedArtistCount} nghệ sĩ • {playlist.length} bản nhạc
           </p>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <div className="collections-mode-switch">
-            <button
-              type="button"
-              className={`collections-mode-btn ${sectionMode === "collections" ? "collections-mode-btn--active" : ""}`}
-              onClick={() => setSectionMode("collections")}
-            >
-              Album & Playlist ({allItems.length})
-            </button>
-            <button
-              type="button"
-              className={`collections-mode-btn ${sectionMode === "artists" ? "collections-mode-btn--active" : ""}`}
-              onClick={() => setSectionMode("artists")}
-            >
-              Ca sĩ ({artistStats.length})
-            </button>
-          </div>
-
-          {sectionMode === "collections" && (
-            <button type="button" className="header-upload-btn" onClick={openCreateModal}>
-              <PlusIcon size={16} />
-              <span>Tạo mới</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {sectionMode === "artists" ? (
-        <>
-          {/* Artist Statistics Summary Cards */}
-          {artistStats.length > 0 && (
-            <div className="artist-stats-banner">
-              <div className="artist-stat-card">
-                <span className="artist-stat-card__label">Tổng số ca sĩ</span>
-                <strong className="artist-stat-card__val">
-                  {artistStats.filter((a) => a.name !== "Nghệ sĩ chưa rõ").length}
-                </strong>
-              </div>
-              <div className="artist-stat-card">
-                <span className="artist-stat-card__label">Tổng bài hát</span>
-                <strong className="artist-stat-card__val">{playlist.length}</strong>
-              </div>
-              <div className="artist-stat-card">
-                <span className="artist-stat-card__label">Nhiều bài nhất</span>
-                <strong className="artist-stat-card__val" style={{ fontSize: "16px" }}>
-                  {topArtist ? `${topArtist.name} (${topArtist.songCount})` : "—"}
-                </strong>
-              </div>
-            </div>
-          )}
-
-          {artistStats.length > 0 && (
-            <div className="search-box" style={{ maxWidth: "380px" }}>
+          {sectionMode === "artists" && artistStats.length > 0 && (
+            <div className="search-box" style={{ width: "240px" }}>
               <span className="search-box__icon">
                 <SearchIcon size={15} />
               </span>
               <input
                 type="text"
                 className="search-box__input"
-                placeholder="Tìm tên ca sĩ, album hoặc thể loại..."
+                placeholder="Tìm nghệ sĩ..."
                 value={artistQuery}
                 onChange={(e) => setArtistQuery(e.target.value)}
               />
@@ -844,27 +790,153 @@ export default function CollectionsView({
             </div>
           )}
 
+          <button type="button" className="header-upload-btn" onClick={openCreateModal}>
+            <PlusIcon size={16} />
+            <span>Tạo mới</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Single Clean Editorial Navigation Bar (Albums/Playlists + Artists seamlessly unified!) */}
+      <nav className="collections-editorial-nav" aria-label="Phân loại Bộ sưu tập">
+        <button
+          type="button"
+          className={`editorial-nav-tab ${
+            sectionMode === "collections" && typeFilter === "all" ? "editorial-nav-tab--active" : ""
+          }`}
+          onClick={() => {
+            setSectionMode("collections");
+            setTypeFilter("all");
+          }}
+        >
+          <span>Tất cả</span>
+        </button>
+
+        {COLLECTION_TYPES.map((ct) => (
+          <button
+            key={ct.id}
+            type="button"
+            className={`editorial-nav-tab ${
+              sectionMode === "collections" && typeFilter === ct.id ? "editorial-nav-tab--active" : ""
+            }`}
+            onClick={() => {
+              setSectionMode("collections");
+              setTypeFilter(ct.id);
+            }}
+          >
+            <span>{ct.label}</span>
+          </button>
+        ))}
+
+        <span className="editorial-nav-divider" aria-hidden="true" />
+
+        <button
+          type="button"
+          className={`editorial-nav-tab editorial-nav-tab--artist ${
+            sectionMode === "artists" ? "editorial-nav-tab--active" : ""
+          }`}
+          onClick={() => setSectionMode("artists")}
+        >
+          <span>Ca sĩ</span>
+          {artistStats.length > 0 && (
+            <span className="editorial-nav-count">{artistStats.length}</span>
+          )}
+        </button>
+      </nav>
+
+      {sectionMode === "artists" ? (
+        <>
+          {/* Warm Editorial Featured Artist Spotlight (only when not filtering by search) */}
+          {!artistQuery.trim() && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
+            <div
+              className="artist-spotlight"
+              onClick={() => setSelectedArtistKey(topArtist.key)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => e.key === "Enter" && setSelectedArtistKey(topArtist.key)}
+            >
+              {topArtist.displayAvatar && (
+                <div
+                  className="artist-spotlight__backdrop"
+                  style={{ backgroundImage: `url(${topArtist.displayAvatar})` }}
+                  aria-hidden="true"
+                />
+              )}
+              <div className="artist-spotlight__content">
+                <div className="artist-portrait-circle artist-portrait-circle--spotlight">
+                  {topArtist.displayAvatar ? (
+                    <img src={topArtist.displayAvatar} alt={topArtist.name} />
+                  ) : (
+                    <span>{(topArtist.name || "?")[0].toUpperCase()}</span>
+                  )}
+                </div>
+
+                <div className="artist-spotlight__meta">
+                  <span className="artist-spotlight__kicker">Nghệ sĩ nổi bật trong thư viện</span>
+                  <h2 className="artist-spotlight__name">{topArtist.name}</h2>
+                  <p className="artist-spotlight__sub">
+                    {topArtist.songCount} bản nhạc
+                    {topArtist.albumCount > 0 ? ` • ${topArtist.albumCount} album` : ""}
+                    {topArtist.totalDuration > 0
+                      ? ` • ${Math.max(1, Math.round(topArtist.totalDuration / 60))} phút nghe`
+                      : ""}
+                  </p>
+                  {topArtist.bio && (
+                    <p className="artist-spotlight__bio">{topArtist.bio}</p>
+                  )}
+                </div>
+
+                <div className="artist-spotlight__actions">
+                  {topArtist.songs.length > 0 && (
+                    <button
+                      type="button"
+                      className="header-upload-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlaySong(topArtist.songs[0].originalIndex);
+                      }}
+                    >
+                      <PlayIcon size={15} />
+                      <span>Phát ngay</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingArtist(topArtist);
+                    }}
+                  >
+                    <EditIcon size={14} />
+                    <span>Chỉnh sửa</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {filteredArtists.length === 0 ? (
             <div className="empty-library-card">
               <SonothecaLogo size={42} />
-              <h2 style={{ fontSize: "19px", fontWeight: 800 }}>Chưa có dữ liệu ca sĩ</h2>
+              <h2 style={{ fontSize: "19px", fontWeight: 800 }}>Chưa có nghệ sĩ nào</h2>
               <p style={{ fontSize: "13.5px", color: "var(--text-secondary)", maxWidth: "400px" }}>
-                Thêm nhạc vào thư viện để tự động thống kê bài hát theo từng nghệ sĩ.
+                Thêm nhạc vào thư viện để Sonotheca tự động sắp xếp chân dung và tuyển tập theo từng ca sĩ.
               </p>
             </div>
           ) : (
-            <div className="artist-grid">
+            <div className="artist-portrait-grid">
               {filteredArtists.map((art) => (
                 <div
                   key={art.key}
-                  className="artist-card"
+                  className="artist-portrait-card"
                   onClick={() => setSelectedArtistKey(art.key)}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => e.key === "Enter" && setSelectedArtistKey(art.key)}
                 >
-                  <div className="artist-card__top">
-                    <div className="artist-avatar">
+                  <div className="artist-portrait-stage">
+                    <div className="artist-portrait-circle">
                       {art.displayAvatar ? (
                         <img src={art.displayAvatar} alt={art.name} />
                       ) : (
@@ -872,45 +944,40 @@ export default function CollectionsView({
                       )}
                     </div>
 
-                    <div className="artist-card__actions">
+                    <button
+                      type="button"
+                      className="artist-portrait-edit"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingArtist(art);
+                      }}
+                      title={`Chỉnh sửa ca sĩ ${art.name}`}
+                      aria-label={`Chỉnh sửa ${art.name}`}
+                    >
+                      <EditIcon size={13} />
+                    </button>
+
+                    {art.songs.length > 0 && (
                       <button
                         type="button"
-                        className="artist-card__btn"
+                        className="artist-portrait-play"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditingArtist(art);
+                          onPlaySong(art.songs[0].originalIndex);
                         }}
-                        title={`Chỉnh sửa ca sĩ ${art.name}`}
-                        aria-label={`Chỉnh sửa ${art.name}`}
+                        title={`Phát nhạc của ${art.name}`}
+                        aria-label={`Phát nhạc của ${art.name}`}
                       >
-                        <EditIcon size={14} />
+                        <PlayIcon size={16} />
                       </button>
-                      {art.songs.length > 0 && (
-                        <button
-                          type="button"
-                          className="artist-card__play"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onPlaySong(art.songs[0].originalIndex);
-                          }}
-                          title={`Phát nhạc của ${art.name}`}
-                          aria-label={`Phát nhạc của ${art.name}`}
-                        >
-                          <PlayIcon size={15} />
-                        </button>
-                      )}
-                    </div>
+                    )}
                   </div>
 
-                  <div className="artist-card__name" title={art.name}>
+                  <div className="artist-portrait-card__name" title={art.name}>
                     {art.name}
                   </div>
-                  <div className="artist-card__meta">
-                    <span>{art.songCount} bài hát</span>
-                    {art.albumCount > 0 && <span>• {art.albumCount} album</span>}
-                    {art.totalDuration > 0 && (
-                      <span>• {Math.max(1, Math.round(art.totalDuration / 60))} phút</span>
-                    )}
+                  <div className="artist-portrait-card__sub">
+                    {art.songCount} bài hát{art.albumCount > 0 ? ` • ${art.albumCount} album` : ""}
                   </div>
                 </div>
               ))}
@@ -930,33 +997,6 @@ export default function CollectionsView({
         </>
       ) : (
         <>
-          {/* Type Filter Pills */}
-      <div className="collections-filter-pills">
-        <button
-          type="button"
-          className={`collection-pill ${typeFilter === "all" ? "collection-pill--active" : ""}`}
-          onClick={() => setTypeFilter("all")}
-        >
-          <LayersIcon size={13} />
-          <span>Tất cả ({allItems.length})</span>
-        </button>
-
-        {COLLECTION_TYPES.map((ct) => {
-          const count = allItems.filter((i) => i.type === ct.id).length;
-          return (
-            <button
-              key={ct.id}
-              type="button"
-              className={`collection-pill ${typeFilter === ct.id ? "collection-pill--active" : ""}`}
-              onClick={() => setTypeFilter(ct.id)}
-            >
-              <span>{ct.label}</span>
-              {count > 0 && <span style={{ opacity: 0.72 }}>({count})</span>}
-            </button>
-          );
-        })}
-      </div>
-
       {/* Large Cover Gallery Grid */}
       {filteredItems.length === 0 ? (
         <div className="empty-library-card">

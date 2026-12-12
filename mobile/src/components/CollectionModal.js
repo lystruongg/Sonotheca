@@ -226,9 +226,9 @@ export default function CollectionModal({
                 <Pressable
                   style={[
                     styles.selectBox,
-                    { flex: 1, backgroundColor: surface.surface, borderColor: surface.border, opacity: month ? 1 : 0.45 },
+                    { flex: 1, backgroundColor: surface.surface, borderColor: surface.border },
                   ]}
-                  onPress={() => month && setActivePicker("day")}
+                  onPress={() => setActivePicker("day")}
                 >
                   <Text style={{ color: day ? surface.text : surface.textMuted, fontSize: 13.5 }}>
                     {day ? `Ngày ${day}` : "Ngày"}
