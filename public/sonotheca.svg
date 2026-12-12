@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sono-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff85a7" />
+      <stop offset="50%" stop-color="#f04d7c" />
+      <stop offset="100%" stop-color="#b52250" />
+    </linearGradient>
+    <linearGradient id="sono-note" x1="20" y1="14" x2="46" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#ffe4ec" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="18" fill="url(#sono-bg)" />
+  <rect x="5" y="5" width="54" height="54" rx="17" stroke="white" stroke-opacity="0.28" stroke-width="2" />
+  <path d="M16 32c0-8.8 7.2-16 16-16" stroke="white" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M48 32c0 8.8-7.2 16-16 16" stroke="white" stroke-opacity="0.26" stroke-width="2.4" stroke-linecap="round" />
+  <path
+    d="M34.5 15.5c3.4 3.4 9.5 4.4 9.5 10.7 0 4.3-3.1 7.2-6.2 8.2.9-2.8.1-6.1-3.3-7.6v14.8c0 4.4-3.7 7.9-8.5 7.9-4.2 0-7.5-2.8-7.5-6.6 0-4 3.6-6.9 8.2-6.9 1.6 0 3 .3 4.1 1V17.4c0-1.9 2.2-3.2 3.7-1.9Z"
+    fill="url(#sono-note)"
+  />
+  <circle cx="44.5" cy="18.5" r="2.6" fill="white" fill-opacity="0.92" />
+</svg>
