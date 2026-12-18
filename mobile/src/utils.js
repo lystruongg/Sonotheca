@@ -179,3 +179,20 @@ export async function persistRemoteImageToDisk(imageUrl, folderName = "sonotheca
     return imageUrl;
   }
 }
+
+/**
+ * Permanently deletes a local file URI stored on the device (e.g. sonotheca_audio/ or sonotheca_covers/).
+ */
+export function deletePersistedFile(uri) {
+  if (!uri || typeof uri !== "string" || !uri.startsWith("file://")) return false;
+  try {
+    const target = new File(uri);
+    if (target.exists) {
+      target.delete();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}

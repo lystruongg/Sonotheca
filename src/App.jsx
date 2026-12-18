@@ -11,6 +11,7 @@ import Settings from "./components/Settings";
 import FooterPlayer from "./components/FooterPlayer";
 import MobileBottomNav from "./components/MobileBottomNav";
 import ConfirmModal from "./components/ConfirmModal";
+import TrashModal from "./components/TrashModal";
 import { CheckIcon, CloseIcon, SparklesIcon, UploadIcon } from "./components/Icons";
 import {
   COLLECTION_TYPES,
@@ -83,7 +84,7 @@ async function collectDirectoryEntries(dirHandle, out = [], depth = 0) {
       try {
         const file = await handle.getFile();
         if (isAudioFileCandidate(file) || isLrcSidecarFile(file)) {
-          out.push({ file, fileHandle: handle });
+          out.push({ file, fileHandle: handle, parentDirHandle: dirHandle });
         }
       } catch {
         // skip unreadable file
@@ -94,6 +95,84 @@ async function collectDirectoryEntries(dirHandle, out = [], depth = 0) {
   }
   return out;
 }
+
+function canDeleteOriginalOnWeb(song) {
+  if (!song) return false;
+  if (song.parentDirHandle && typeof song.parentDirHandle.removeEntry === "function") return true;
+  if (song.fileHandle && typeof song.fileHandle.remove === "function") return true;
+  return false;
+}
+
+async function deleteOriginalFileOnDisk(song) {
+  if (!song) return { ok: false, reason: "missing" };
+  try {
+    // 1. Preferred: remove via parent directory handle (widest Chromium support)
+    const dirHandle = song.parentDirHandle;
+    if (dirHandle && typeof dirHandle.removeEntry === "function") {
+      const targetName = song.fileHandle?.name || song.name;
+      if (typeof dirHandle.queryPermission === "function") {
+        let perm = await dirHandle.queryPermission({ mode: "readwrite" });
+        if (perm !== "granted" && typeof dirHandle.requestPermission === "function") {
+          perm = await dirHandle.requestPermission({ mode: "readwrite" });
+        }
+        if (perm !== "granted") return { ok: false, reason: "denied" };
+      }
+      await dirHandle.removeEntry(targetName);
+      return { ok: true };
+    }
+
+    // 2. Direct FileSystemFileHandle.remove() (Chromium 110+ for single-file picks)
+    const fileHandle = song.fileHandle;
+    if (fileHandle && typeof fileHandle.remove === "function") {
+      if (typeof fileHandle.queryPermission === "function") {
+        let perm = await fileHandle.queryPermission({ mode: "readwrite" });
+        if (perm !== "granted" && typeof fileHandle.requestPermission === "function") {
+          perm = await fileHandle.requestPermission({ mode: "readwrite" });
+        }
+        if (perm !== "granted") return { ok: false, reason: "denied" };
+      }
+      await fileHandle.remove();
+      return { ok: true };
+    }
+
+    return { ok: false, reason: "unlinked" };
+  } catch (err) {
+    if (err?.name === "NotFoundError") return { ok: true };
+    return { ok: false, reason: err?.name || "error" };
+  }
+}
+
+function formatTotalMb(songs) {
+  const bytes = (songs || []).reduce((sum, s) => sum + (s?.size || s?.file?.size || 0), 0);
+  if (!bytes) return "";
+  const mb = bytes / (1024 * 1024);
+  return mb < 0.1 ? "<0.1 MB" : `${mb.toFixed(1)} MB`;
+}
+
+async function restoreOriginalFileToDisk(trashedItem) {
+  const dirHandle = trashedItem?.parentDirHandle;
+  if (!dirHandle || typeof dirHandle.getFileHandle !== "function" || !trashedItem?.file) {
+    return { ok: false, fileHandle: trashedItem?.fileHandle || null };
+  }
+  try {
+    if (typeof dirHandle.queryPermission === "function") {
+      let perm = await dirHandle.queryPermission({ mode: "readwrite" });
+      if (perm !== "granted" && typeof dirHandle.requestPermission === "function") {
+        perm = await dirHandle.requestPermission({ mode: "readwrite" });
+      }
+      if (perm !== "granted") return { ok: false, fileHandle: trashedItem.fileHandle || null };
+    }
+    const newHandle = await dirHandle.getFileHandle(trashedItem.name, { create: true });
+    const writable = await newHandle.createWritable();
+    await writable.write(trashedItem.file);
+    await writable.close();
+    return { ok: true, fileHandle: newHandle };
+  } catch {
+    return { ok: false, fileHandle: trashedItem.fileHandle || null };
+  }
+}
+
+const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function parseFileMeta(fileName) {
   const cleanName = (fileName || "").replace(/\.[^/.]+$/, "").trim();
@@ -130,13 +209,16 @@ function readAudioDuration(file) {
 }
 
 async function getMusicDb() {
-  return openDB("MusicDB", 2, {
+  return openDB("MusicDB", 3, {
     upgrade(db) {
       if (!db.objectStoreNames.contains("songs")) {
         db.createObjectStore("songs", { keyPath: "id" });
       }
       if (!db.objectStoreNames.contains("collections")) {
         db.createObjectStore("collections", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("trash")) {
+        db.createObjectStore("trash", { keyPath: "id" });
       }
     },
   });
@@ -153,6 +235,8 @@ export default function App() {
   }, []);
   const [playlist, setPlaylist] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [trashItems, setTrashItems] = useState([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [currentSongIndex, setCurrentSongIndex] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playRequestTick, setPlayRequestTick] = useState(0);
@@ -180,6 +264,7 @@ export default function App() {
     confirmLabel: "Xác nhận",
     cancelLabel: "Hủy",
     danger: true,
+    checkboxOption: null,
     onConfirm: null,
   });
 
@@ -249,12 +334,18 @@ export default function App() {
       confirmLabel: config.confirmLabel || "Xác nhận",
       cancelLabel: config.cancelLabel || "Hủy",
       danger: config.danger ?? true,
+      checkboxOption: config.checkboxOption || null,
       onConfirm: config.onConfirm || null,
     });
   }, []);
 
   const closeConfirm = useCallback(() => {
-    setConfirmState((prev) => ({ ...prev, open: false, onConfirm: null }));
+    setConfirmState((prev) => ({
+      ...prev,
+      open: false,
+      checkboxOption: null,
+      onConfirm: null,
+    }));
   }, []);
 
   const updateFx = useCallback((patch) => {
@@ -413,6 +504,7 @@ export default function App() {
         sortOrder: typeof song.sortOrder === "number" ? song.sortOrder : null,
         file: song.file,
         fileHandle: song.fileHandle || null,
+        parentDirHandle: song.parentDirHandle || null,
         size: song.file?.size || 0,
         type: song.file?.type || "",
         url,
@@ -449,9 +541,10 @@ export default function App() {
     (async () => {
       try {
         const db = await getMusicDb();
-        const [allSongs, allCollections] = await Promise.all([
+        const [allSongs, allCollections, allTrash] = await Promise.all([
           db.getAll("songs"),
           db.getAll("collections"),
+          db.getAll("trash"),
         ]);
         if (!mounted) return;
         if (allSongs.length > 0) {
@@ -463,6 +556,18 @@ export default function App() {
           setCollections(
             allCollections.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
           );
+        }
+        if (allTrash.length > 0) {
+          const cutoff = Date.now() - TRASH_RETENTION_MS;
+          const keptTrash = [];
+          for (const item of allTrash) {
+            if (item.deletedAt && item.deletedAt < cutoff) {
+              await db.delete("trash", item.id);
+            } else {
+              keptTrash.push({ ...item, size: item.file?.size || item.size || 0 });
+            }
+          }
+          setTrashItems(keptTrash.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)));
         }
       } catch (err) {
         console.error("Failed to load MusicDB:", err);
@@ -555,7 +660,7 @@ export default function App() {
 
       try {
         for (let i = 0; i < audioEntries.length; i++) {
-          const { file, fileHandle } = audioEntries[i];
+          const { file, fileHandle, parentDirHandle } = audioEntries[i];
           setImportProgress({
             current: i + 1,
             total: audioEntries.length,
@@ -604,6 +709,7 @@ export default function App() {
             addedAt: baseTime + i,
             file,
             fileHandle: fileHandle || null,
+            parentDirHandle: parentDirHandle || null,
             metadata: {
               title: finalTitle,
               artists,
@@ -1205,19 +1311,116 @@ export default function App() {
     [collections, showToast]
   );
 
-  // Execute deleting 1 or multiple songs
+  // Build reusable opt-in checkbox config for removing original file on disk (while keeping backup in Sonotheca Trash!)
+  const buildDeleteOriginalOption = useCallback((targets, { permanentMode = false } = {}) => {
+    const deletable = (targets || []).filter(
+      (s) => !s?.originalRemovedFromDisk && canDeleteOriginalOnWeb(s)
+    );
+    const totalMb = formatTotalMb(deletable.length > 0 ? deletable : targets);
+    if (deletable.length === 0) {
+      if (permanentMode) return null;
+      return {
+        label: "Đồng thời gỡ luôn tệp gốc trên ổ đĩa (giữ bản dự phòng trong Thùng rác)",
+        disabled: true,
+        disabledReason:
+          "Tệp này không có quyền xóa trực tiếp (trình duyệt chỉ cho phép gỡ tệp gốc khi thêm bằng Chọn tệp hoặc Nhập thư mục trên Chrome / Edge).",
+      };
+    }
+    const partialNote =
+      deletable.length < targets.length
+        ? `Áp dụng cho ${deletable.length}/${targets.length} bài có liên kết quyền ghi tệp gốc${
+            totalMb ? ` (${totalMb})` : ""
+          }.`
+        : totalMb
+        ? `${permanentMode ? "Xóa vĩnh viễn" : "Gỡ"} ${deletable.length} tệp gốc trên ổ đĩa (${totalMb}).`
+        : `${permanentMode ? "Xóa vĩnh viễn" : "Gỡ"} ${deletable.length} tệp gốc trên ổ đĩa.`;
+    return {
+      label: permanentMode
+        ? deletable.length === 1
+          ? `Xóa vĩnh viễn luôn tệp gốc trên ổ đĩa${totalMb ? ` (${totalMb})` : ""}`
+          : `Xóa vĩnh viễn luôn ${deletable.length} tệp gốc trên ổ đĩa${totalMb ? ` (${totalMb})` : ""}`
+        : deletable.length === 1
+        ? `Đồng thời gỡ tệp gốc khỏi ổ đĩa (giữ bản dự phòng trong Thùng rác${totalMb ? ` • ${totalMb}` : ""})`
+        : `Đồng thời gỡ ${deletable.length} tệp gốc khỏi ổ đĩa (giữ bản dự phòng trong Thùng rác${totalMb ? ` • ${totalMb}` : ""})`,
+      description: partialNote,
+      warning: permanentMode
+        ? "Cảnh báo: Tệp âm thanh gốc trên ổ đĩa sẽ bị xóa vĩnh viễn và KHÔNG THỂ khôi phục!"
+        : "Lưu ý: Trình duyệt không thể đẩy tệp vào Recycle Bin của Windows — tệp gốc ở thư mục sẽ bị gỡ bỏ, nhưng Sonotheca sẽ giữ trọn vẹn bản dự phòng trong Thùng rác (30 ngày) để bạn khôi phục lại vào thư mục cũ bất cứ lúc nào!",
+      armedWarning: permanentMode
+        ? "Xác nhận lần cuối: Nhấn nút đỏ bên dưới để xóa vĩnh viễn tệp gốc khỏi ổ đĩa ngay lập tức!"
+        : "Xác nhận lần cuối: Gỡ tệp tại thư mục gốc & giữ bản dự phòng trong Thùng rác Sonotheca!",
+      confirmLabelWhenChecked: permanentMode
+        ? targets.length === 1
+          ? "Xóa vĩnh viễn + tệp gốc"
+          : `Xóa vĩnh viễn ${targets.length} bài + tệp`
+        : targets.length === 1
+        ? "Vào Thùng rác + gỡ tệp gốc"
+        : `Vào Thùng rác (${targets.length}) + gỡ tệp`,
+      finalConfirmLabel: permanentMode ? "Tôi hiểu, xóa vĩnh viễn ngay" : "Tôi hiểu, thực hiện ngay",
+      disabled: false,
+    };
+  }, []);
+
+  // Move 1 or multiple songs to Sonotheca Trash (preserving full audio blob, handles, collections & likes for 30-day restore!)
   const executeDeleteSongs = useCallback(
-    async (songIds) => {
+    async (songIds, { deleteOriginalFiles = false } = {}) => {
       const idSet = new Set(songIds || []);
       if (idSet.size === 0) return;
 
+      const targets = playlist.filter((s) => idSet.has(s.id));
       const currentId = currentSongIndex !== null ? playlist[currentSongIndex]?.id : null;
-      const db = await getMusicDb();
+
+      // Release playback & blob URLs before touching disk handles (prevents Windows file-lock errors)
+      if (currentId && idSet.has(currentId)) {
+        setIsPlaying(false);
+      }
       for (const id of idSet) {
-        await db.delete("songs", id);
+        const blobUrl = urlMapRef.current.get(id);
+        if (blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          urlMapRef.current.delete(id);
+        }
       }
 
+      const db = await getMusicDb();
       const allCols = await db.getAll("collections");
+      const likedSet = new Set(likedIds);
+      const deletedAt = Date.now();
+
+      let diskDeleted = 0;
+      let diskFailed = 0;
+
+      // 1. Always back up safely into IndexedDB "trash" store FIRST!
+      for (const target of targets) {
+        const dbSong = await db.get("songs", target.id);
+        if (!dbSong) continue;
+
+        let removedDisk = false;
+        if (deleteOriginalFiles && canDeleteOriginalOnWeb(target)) {
+          const res = await deleteOriginalFileOnDisk(target);
+          if (res.ok) {
+            diskDeleted += 1;
+            removedDisk = true;
+          } else {
+            diskFailed += 1;
+          }
+        }
+
+        const memberColIds = allCols
+          .filter((c) => (c.songIds || []).includes(target.id))
+          .map((c) => c.id);
+
+        await db.put("trash", {
+          ...dbSong,
+          size: dbSong.file?.size || target.size || 0,
+          deletedAt,
+          wasLiked: likedSet.has(target.id),
+          collectionIds: memberColIds,
+          originalRemovedFromDisk: removedDisk,
+        });
+        await db.delete("songs", target.id);
+      }
+
       const cleanedCols = [];
       for (const col of allCols) {
         const nextIds = (col.songIds || []).filter((id) => !idSet.has(id));
@@ -1228,9 +1431,14 @@ export default function App() {
       }
       setCollections(cleanedCols.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
 
-      const allSongs = await db.getAll("songs");
+      const [allSongs, allTrash] = await Promise.all([db.getAll("songs"), db.getAll("trash")]);
       const updated = mapDbSongs(allSongs);
       setPlaylist(updated);
+      setTrashItems(
+        allTrash
+          .map((t) => ({ ...t, size: t.file?.size || t.size || 0 }))
+          .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
+      );
       setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
       setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
 
@@ -1246,16 +1454,176 @@ export default function App() {
         }
       }
 
-      showToast(
-        idSet.size === 1
-          ? "Đã xóa 1 bài hát khỏi thư viện"
-          : `Đã xóa ${idSet.size} bài hát đã chọn`
-      );
+      if (deleteOriginalFiles) {
+        const baseMsg =
+          idSet.size === 1
+            ? "Đã chuyển 1 bài vào Thùng rác"
+            : `Đã chuyển ${idSet.size} bài vào Thùng rác`;
+        if (diskDeleted > 0 && diskFailed === 0) {
+          showToast(`${baseMsg} & gỡ ${diskDeleted} tệp khỏi thư mục gốc (có thể khôi phục)`, "success");
+        } else if (diskDeleted > 0 && diskFailed > 0) {
+          showToast(`${baseMsg} (đã gỡ ${diskDeleted} tệp gốc, ${diskFailed} tệp chưa cấp quyền)`);
+        } else {
+          showToast(`${baseMsg} (chưa có quyền gỡ tệp gốc trên ổ đĩa)`);
+        }
+      } else {
+        showToast(
+          idSet.size === 1
+            ? "Đã chuyển 1 bài hát vào Thùng rác (có thể khôi phục)"
+            : `Đã chuyển ${idSet.size} bài hát vào Thùng rác (có thể khôi phục)`
+        );
+      }
     },
-    [currentSongIndex, playlist, mapDbSongs, showToast]
+    [currentSongIndex, playlist, likedIds, mapDbSongs, showToast]
   );
 
-  // Internal modal-backed delete request for 1 or multiple songs
+  // Restore 1 or all songs from Sonotheca Trash back into Library (+ restore original file to disk if needed!)
+  const handleRestoreTrashItems = useCallback(
+    async (trashIds) => {
+      const idSet = new Set(trashIds || []);
+      if (idSet.size === 0) return;
+      const db = await getMusicDb();
+      const restoredLikes = [];
+      const colRestoreMap = new Map();
+      let diskRestoredCount = 0;
+
+      for (const id of idSet) {
+        const item = await db.get("trash", id);
+        if (!item) continue;
+
+        let restoredFileHandle = item.fileHandle || null;
+        if (item.originalRemovedFromDisk) {
+          const res = await restoreOriginalFileToDisk(item);
+          if (res.ok) {
+            diskRestoredCount += 1;
+            restoredFileHandle = res.fileHandle;
+          }
+        }
+
+        const songRecord = {
+          id: item.id,
+          name: item.name,
+          addedAt: item.addedAt || Date.now(),
+          sortOrder: item.sortOrder,
+          file: item.file,
+          fileHandle: restoredFileHandle,
+          parentDirHandle: item.parentDirHandle || null,
+          metadata: item.metadata,
+        };
+        await db.put("songs", songRecord);
+        await db.delete("trash", id);
+
+        if (item.wasLiked) restoredLikes.push(item.id);
+        for (const cId of item.collectionIds || []) {
+          if (!colRestoreMap.has(cId)) colRestoreMap.set(cId, []);
+          colRestoreMap.get(cId).push(item.id);
+        }
+      }
+
+      if (colRestoreMap.size > 0) {
+        const allCols = await db.getAll("collections");
+        const nextCols = [];
+        for (const col of allCols) {
+          const addIds = colRestoreMap.get(col.id);
+          if (addIds?.length) {
+            const nextCol = {
+              ...col,
+              songIds: [...new Set([...(col.songIds || []), ...addIds])],
+            };
+            await db.put("collections", nextCol);
+            nextCols.push(nextCol);
+          } else {
+            nextCols.push(col);
+          }
+        }
+        setCollections(nextCols.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+      }
+
+      if (restoredLikes.length > 0) {
+        setLikedIds((prev) => [...new Set([...prev, ...restoredLikes])]);
+      }
+
+      const [allSongs, allTrash] = await Promise.all([db.getAll("songs"), db.getAll("trash")]);
+      const updated = mapDbSongs(allSongs);
+      setPlaylist(updated);
+      setCurrentSongIndex((prev) => (prev === null && updated.length > 0 ? 0 : prev));
+      setTrashItems(
+        allTrash
+          .map((t) => ({ ...t, size: t.file?.size || t.size || 0 }))
+          .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
+      );
+
+      showToast(
+        diskRestoredCount > 0
+          ? `Đã khôi phục ${idSet.size} bài hát & ghi trả ${diskRestoredCount} tệp về thư mục gốc!`
+          : `Đã khôi phục ${idSet.size} bài hát về thư viện!`,
+        "success"
+      );
+    },
+    [mapDbSongs, showToast]
+  );
+
+  // Permanently delete items from Sonotheca Trash (optional permanent original file deletion)
+  const executePermanentDeleteTrash = useCallback(
+    async (trashIds, { deleteOriginalFiles = false } = {}) => {
+      const idSet = new Set(trashIds || []);
+      if (idSet.size === 0) return;
+      const db = await getMusicDb();
+      let diskDeleted = 0;
+
+      for (const id of idSet) {
+        const item = await db.get("trash", id);
+        if (item && deleteOriginalFiles && !item.originalRemovedFromDisk && canDeleteOriginalOnWeb(item)) {
+          const res = await deleteOriginalFileOnDisk(item);
+          if (res.ok) diskDeleted += 1;
+        }
+        await db.delete("trash", id);
+      }
+
+      const allTrash = await db.getAll("trash");
+      setTrashItems(
+        allTrash
+          .map((t) => ({ ...t, size: t.file?.size || t.size || 0 }))
+          .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0))
+      );
+      showToast(
+        diskDeleted > 0
+          ? `Đã xóa vĩnh viễn ${idSet.size} bài & ${diskDeleted} tệp gốc khỏi ổ đĩa`
+          : `Đã xóa vĩnh viễn ${idSet.size} bài khỏi Thùng rác`
+      );
+    },
+    [showToast]
+  );
+
+  const handleRequestPermanentDeleteTrash = useCallback(
+    (trashIds) => {
+      const ids = [...new Set(trashIds || [])];
+      if (ids.length === 0) return;
+      const targets = ids.map((id) => trashItems.find((t) => t.id === id)).filter(Boolean);
+      const previewNames = targets.map(
+        (s) => s.metadata?.title || s.name?.replace(/\.[^/.]+$/, "")
+      );
+      openConfirm({
+        title:
+          ids.length === 1
+            ? "Xóa vĩnh viễn bài hát này?"
+            : `Dọn sạch ${ids.length} bài trong Thùng rác?`,
+        message:
+          "Bài hát sẽ bị xóa hoàn toàn khỏi Thùng rác Sonotheca và KHÔNG THỂ khôi phục nữa.",
+        items: previewNames,
+        confirmLabel: ids.length === 1 ? "Xóa vĩnh viễn" : `Xóa vĩnh viễn (${ids.length})`,
+        danger: true,
+        checkboxOption: buildDeleteOriginalOption(targets, { permanentMode: true }),
+        onConfirm: async (opts) => {
+          await executePermanentDeleteTrash(ids, opts);
+          closeConfirm();
+        },
+      });
+    },
+    [trashItems, openConfirm, buildDeleteOriginalOption, executePermanentDeleteTrash, closeConfirm]
+  );
+
+  // Internal modal-backed delete request for 1 or multiple songs (moves to Trash!)
   const handleRequestDeleteSongs = useCallback(
     (songIds, onDone) => {
       const ids = [...new Set(songIds || [])];
@@ -1270,52 +1638,45 @@ export default function App() {
       openConfirm({
         title:
           ids.length === 1
-            ? "Xóa bài hát khỏi thư viện?"
-            : `Xóa ${ids.length} bài hát đã chọn?`,
+            ? "Chuyển bài hát vào Thùng rác?"
+            : `Chuyển ${ids.length} bài hát vào Thùng rác?`,
         message:
-          ids.length === 1
-            ? "Bài hát sẽ bị gỡ khỏi Sonotheca và các bộ sưu tập (tệp gốc trên ổ đĩa máy tính không bị xóa)."
-            : "Các bài hát đã chọn sẽ bị gỡ khỏi Sonotheca và mọi bộ sưu tập (tệp gốc trên máy tính không bị xóa).",
+          "Bài hát sẽ được giữ an toàn trong Thùng rác Sonotheca (30 ngày) để bạn khôi phục bất cứ lúc nào.",
         items: previewNames,
-        confirmLabel: ids.length === 1 ? "Xóa bài hát" : `Xóa ${ids.length} bài`,
+        confirmLabel: ids.length === 1 ? "Chuyển vào Thùng rác" : `Vào Thùng rác (${ids.length})`,
         danger: true,
-        onConfirm: async () => {
-          await executeDeleteSongs(ids);
+        checkboxOption: buildDeleteOriginalOption(targets),
+        onConfirm: async (opts) => {
+          await executeDeleteSongs(ids, opts);
           closeConfirm();
           onDone?.();
         },
       });
     },
-    [playlist, openConfirm, executeDeleteSongs, closeConfirm]
+    [playlist, openConfirm, buildDeleteOriginalOption, executeDeleteSongs, closeConfirm]
   );
 
-  // Internal modal-backed delete ALL
+  // Internal modal-backed delete ALL (moves all into Sonotheca Trash!)
   const handleRequestClearPlaylist = useCallback(
     (onDone) => {
       if (playlist.length === 0) return;
+      const targets = [...playlist];
+      const allIds = targets.map((s) => s.id);
       openConfirm({
-        title: `Xóa toàn bộ ${playlist.length} bài hát?`,
+        title: `Chuyển toàn bộ ${playlist.length} bài vào Thùng rác?`,
         message:
-          "Toàn bộ danh sách nhạc lưu trong trình duyệt sẽ được dọn sạch. Thao tác này không thể hoàn tác.",
-        confirmLabel: `Xóa tất cả (${playlist.length})`,
+          "Toàn bộ bài hát trong thư viện sẽ được chuyển vào Thùng rác Sonotheca (có thể khôi phục trong 30 ngày).",
+        confirmLabel: `Vào Thùng rác (${playlist.length})`,
         danger: true,
-        onConfirm: async () => {
-          const db = await getMusicDb();
-          await db.clear("songs");
-          for (const url of urlMapRef.current.values()) URL.revokeObjectURL(url);
-          urlMapRef.current.clear();
-          setPlaylist([]);
-          setCurrentSongIndex(null);
-          setIsPlaying(false);
-          setLikedIds([]);
-          setUpNextIds([]);
+        checkboxOption: buildDeleteOriginalOption(targets),
+        onConfirm: async (opts) => {
+          await executeDeleteSongs(allIds, opts);
           closeConfirm();
           onDone?.();
-          showToast("Đã xóa toàn bộ thư viện nhạc");
         },
       });
     },
-    [playlist.length, openConfirm, closeConfirm, showToast]
+    [playlist, openConfirm, buildDeleteOriginalOption, executeDeleteSongs, closeConfirm]
   );
 
   // Up-Next Queue Management
@@ -1470,6 +1831,10 @@ export default function App() {
       return;
     }
 
+    const dupTargets = dupIds
+      .map((id) => playlist.find((s) => s.id === id))
+      .filter(Boolean);
+
     openConfirm({
       title: `Dọn sạch ${dupIds.length} bài hát trùng lặp?`,
       message:
@@ -1477,12 +1842,13 @@ export default function App() {
       items: dupNames,
       confirmLabel: `Xóa ${dupIds.length} bản trùng`,
       danger: true,
-      onConfirm: async () => {
-        await executeDeleteSongs(dupIds);
+      checkboxOption: buildDeleteOriginalOption(dupTargets),
+      onConfirm: async (opts) => {
+        await executeDeleteSongs(dupIds, opts);
         closeConfirm();
       },
     });
-  }, [playlist, openConfirm, closeConfirm, executeDeleteSongs, showToast]);
+  }, [playlist, openConfirm, buildDeleteOriginalOption, closeConfirm, executeDeleteSongs, showToast]);
 
   // Export .sonotheca.json backup (collections, custom order, favorites, artist profiles, play stats, FX)
   const handleExportBackup = useCallback(() => {
@@ -1847,6 +2213,8 @@ export default function App() {
                 onReorderPlaylist={handleReorderPlaylist}
                 onRequestDeleteSongs={handleRequestDeleteSongs}
                 onRequestClearPlaylist={handleRequestClearPlaylist}
+                trashCount={trashItems.length}
+                onOpenTrash={() => setTrashOpen(true)}
                 onSaveCollection={handleSaveCollection}
                 onAddSongsToCollection={handleAddSongsToCollection}
                 onTriggerUpload={handleTriggerUpload}
@@ -1931,6 +2299,9 @@ export default function App() {
                 onInstallPwa={handleInstallPwa}
                 songCount={playlist.length}
                 totalBytes={playlist.reduce((sum, s) => sum + (s.size || 0), 0)}
+                trashCount={trashItems.length}
+                trashBytes={trashItems.reduce((sum, t) => sum + (t.size || 0), 0)}
+                onOpenTrash={() => setTrashOpen(true)}
                 onClearPlaylist={() => handleRequestClearPlaylist()}
                 onScanRemoveDuplicates={handleScanRemoveDuplicates}
                 onExportBackup={handleExportBackup}
@@ -2012,7 +2383,19 @@ export default function App() {
         likedCount={likedIds.length}
       />
 
-      {/* 100% Internal Glassmorphic Confirm Modal */}
+      {/* Sonotheca Internal Recycle Bin / Trash Modal */}
+      <TrashModal
+        open={trashOpen}
+        trashItems={trashItems}
+        onRestoreItems={handleRestoreTrashItems}
+        onRequestDeletePermanent={(ids) => handleRequestPermanentDeleteTrash(ids)}
+        onRequestEmptyTrash={() =>
+          handleRequestPermanentDeleteTrash(trashItems.map((t) => t.id))
+        }
+        onClose={() => setTrashOpen(false)}
+      />
+
+      {/* 100% Internal Glassmorphic Confirm Modal (with 2-Step Original File Deletion Safeguard) */}
       <ConfirmModal
         open={confirmState.open}
         title={confirmState.title}
@@ -2021,7 +2404,8 @@ export default function App() {
         confirmLabel={confirmState.confirmLabel}
         cancelLabel={confirmState.cancelLabel}
         danger={confirmState.danger}
-        onConfirm={() => confirmState.onConfirm?.()}
+        checkboxOption={confirmState.checkboxOption}
+        onConfirm={(opts) => confirmState.onConfirm?.(opts)}
         onCancel={closeConfirm}
       />
     </div>

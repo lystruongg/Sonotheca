@@ -7532,6 +7532,16 @@ input:focus-visible {
 }
 
 /* Collections / Albums Sort & Multi-Facet Filter Bar */
+.collections-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.collections-mode-segmented {
+  max-width: 100%;
+}
+
 .collections-controls-wrap {
   display: flex;
   flex-direction: column;
@@ -7574,4 +7584,186 @@ input:focus-visible {
   max-height: 224px;
   overflow-y: auto;
   padding-right: 2px;
+}
+
+/* 2-Step Danger Opt-In inside ConfirmModal (Delete Original Files) */
+.confirm-danger-opt {
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-tint);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.confirm-danger-opt--checked {
+  border-color: rgba(255, 92, 114, 0.55);
+  background: rgba(255, 92, 114, 0.08);
+}
+
+.confirm-danger-opt--disabled {
+  opacity: 0.62;
+}
+
+.confirm-danger-opt__toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+
+.confirm-danger-opt--disabled .confirm-danger-opt__toggle {
+  cursor: not-allowed;
+}
+
+.confirm-danger-check {
+  width: 19px;
+  height: 19px;
+  margin-top: 1px;
+  border-radius: 6px;
+  border: 1.8px solid var(--border-strong);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: #ffffff;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.confirm-danger-check--on {
+  background: #e11d48;
+  border-color: #e11d48;
+  box-shadow: 0 3px 10px rgba(225, 29, 72, 0.36);
+}
+
+.confirm-danger-opt__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.confirm-danger-opt__label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.confirm-danger-opt--checked .confirm-danger-opt__label {
+  color: var(--danger);
+}
+
+.confirm-danger-opt__sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.confirm-danger-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.32);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.confirm-danger-warning svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.btn-solid-danger--armed {
+  background: linear-gradient(135deg, #e11d48 0%, #9f1239 100%);
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.25), 0 8px 24px rgba(225, 29, 72, 0.48);
+}
+
+/* Sonotheca Internal Recycle Bin / Trash Modal */
+.modal-dialog--trash {
+  max-width: 600px;
+  width: min(600px, calc(100vw - 24px));
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.trash-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trash-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.trash-empty {
+  padding: 36px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.trash-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: var(--surface-tint);
+  border: 1px solid var(--border-subtle);
+}
+
+.trash-row__meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trash-row__title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trash-row__sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trash-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }

@@ -32,6 +32,14 @@ const COLLECTION_SORT_OPTIONS = [
   { value: "created_desc", label: "Mới tạo gần đây" },
 ];
 
+const ARTIST_SORT_OPTIONS = [
+  { value: "songs_desc", label: "Sắp xếp: Nhiều bài nhất" },
+  { value: "name_asc", label: "Sắp xếp: Tên A → Z" },
+  { value: "name_desc", label: "Sắp xếp: Tên Z → A" },
+  { value: "albums_desc", label: "Nhiều album nhất" },
+  { value: "duration_desc", label: "Tổng thời lượng nghe" },
+];
+
 function guessCollectionType(releaseTypeRaw) {
   const rt = String(releaseTypeRaw || "").trim().toLowerCase();
   if (!rt) return "album";
@@ -94,6 +102,10 @@ export default function CollectionsView({
   const [selectedId, setSelectedId] = useState(null);
   const [selectedArtistKey, setSelectedArtistKey] = useState(null);
   const [artistQuery, setArtistQuery] = useState("");
+  const [artistSortBy, setArtistSortBy] = useState("songs_desc");
+  const [artistGenreFilter, setArtistGenreFilter] = useState("");
+  const [artistOnlyWithAlbums, setArtistOnlyWithAlbums] = useState(false);
+  const [artistFilterOpen, setArtistFilterOpen] = useState(false);
   const [editingArtist, setEditingArtist] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCollection, setEditingCollection] = useState(null);
@@ -157,16 +169,50 @@ export default function CollectionsView({
       });
   }, [playlist, artistProfiles]);
 
+  const artistGenreOptions = useMemo(() => {
+    const set = new Set();
+    artistStats.forEach((a) => (a.genres || []).forEach((g) => g && set.add(g)));
+    return [
+      { value: "", label: "Tất cả thể loại" },
+      ...[...set].sort((a, b) => a.localeCompare(b, "vi")).map((g) => ({ value: g, label: g })),
+    ];
+  }, [artistStats]);
+
+  const activeArtistFilterCount = [
+    artistGenreFilter,
+    artistOnlyWithAlbums ? "albums" : "",
+  ].filter(Boolean).length;
+
   const filteredArtists = useMemo(() => {
     const q = artistQuery.trim().toLowerCase();
-    if (!q) return artistStats;
-    return artistStats.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.genres.some((g) => g.toLowerCase().includes(q)) ||
-        a.albums.some((alb) => alb.toLowerCase().includes(q))
-    );
-  }, [artistStats, artistQuery]);
+    return artistStats
+      .filter((a) => {
+        if (artistGenreFilter && !(a.genres || []).includes(artistGenreFilter)) return false;
+        if (artistOnlyWithAlbums && a.albumCount === 0) return false;
+        if (!q) return true;
+        return (
+          a.name.toLowerCase().includes(q) ||
+          a.genres.some((g) => g.toLowerCase().includes(q)) ||
+          a.albums.some((alb) => alb.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (a.name === "Nghệ sĩ chưa rõ") return 1;
+        if (b.name === "Nghệ sĩ chưa rõ") return -1;
+        if (artistSortBy === "name_asc") return a.name.localeCompare(b.name, "vi");
+        if (artistSortBy === "name_desc") return b.name.localeCompare(a.name, "vi");
+        if (artistSortBy === "albums_desc") {
+          if (b.albumCount !== a.albumCount) return b.albumCount - a.albumCount;
+          return b.songCount - a.songCount;
+        }
+        if (artistSortBy === "duration_desc") {
+          if (b.totalDuration !== a.totalDuration) return b.totalDuration - a.totalDuration;
+          return b.songCount - a.songCount;
+        }
+        if (b.songCount !== a.songCount) return b.songCount - a.songCount;
+        return a.name.localeCompare(b.name, "vi");
+      });
+  }, [artistStats, artistQuery, artistGenreFilter, artistOnlyWithAlbums, artistSortBy]);
 
   const activeArtist = useMemo(
     () => artistStats.find((a) => a.key === selectedArtistKey) || null,
@@ -953,59 +999,140 @@ export default function CollectionsView({
         </div>
       </div>
 
-      {/* Single Clean Editorial Navigation Bar (All Release Types + Artists seamlessly unified!) */}
-      <nav className="collections-editorial-nav" aria-label="Phân loại Bộ sưu tập">
-        <button
-          type="button"
-          className={`editorial-nav-tab ${
-            sectionMode === "collections" && typeFilter === "all" ? "editorial-nav-tab--active" : ""
-          }`}
-          onClick={() => {
-            setSectionMode("collections");
-            setTypeFilter("all");
-          }}
-        >
-          <span>Tất cả</span>
-          {allItems.length > 0 && (
-            <span className="editorial-nav-count">{allItems.length}</span>
-          )}
-        </button>
+      {/* Pinned 1-Tap Editorial Mode Switcher: Album & Playlist | Ca sĩ (ZERO horizontal swiping!) */}
+      <div className="collections-mode-row">
+        <div className="stats-segmented collections-mode-segmented" role="tablist" aria-label="Chế độ xem Bộ sưu tập">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionMode === "collections"}
+            className={`stats-seg-btn ${sectionMode === "collections" ? "stats-seg-btn--active" : ""}`}
+            onClick={() => setSectionMode("collections")}
+          >
+            <LayersIcon size={15} />
+            <span>Album & Playlist</span>
+            {allItems.length > 0 && (
+              <span className="stats-seg-count">{allItems.length}</span>
+            )}
+          </button>
 
-        {COLLECTION_TYPES.map((ct) => {
-          const count = collectionFilterOptions.typeCounts.get(ct.id) || 0;
-          return (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionMode === "artists"}
+            className={`stats-seg-btn ${sectionMode === "artists" ? "stats-seg-btn--active" : ""}`}
+            onClick={() => setSectionMode("artists")}
+          >
+            <span>Ca sĩ</span>
+            {artistStats.length > 0 && (
+              <span className="stats-seg-count">{artistStats.length}</span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Release Type Strip — only shown inside Album & Playlist mode */}
+      {sectionMode === "collections" && (
+        <nav className="collections-editorial-nav" aria-label="Phân loại phát hành">
+          <button
+            type="button"
+            className={`editorial-nav-tab ${typeFilter === "all" ? "editorial-nav-tab--active" : ""}`}
+            onClick={() => setTypeFilter("all")}
+          >
+            <span>Tất cả</span>
+            {allItems.length > 0 && (
+              <span className="editorial-nav-count">{allItems.length}</span>
+            )}
+          </button>
+
+          {COLLECTION_TYPES.map((ct) => {
+            const count = collectionFilterOptions.typeCounts.get(ct.id) || 0;
+            return (
+              <button
+                key={ct.id}
+                type="button"
+                className={`editorial-nav-tab ${typeFilter === ct.id ? "editorial-nav-tab--active" : ""}`}
+                onClick={() => setTypeFilter(ct.id)}
+              >
+                <span>{ct.label}</span>
+                {count > 0 && <span className="editorial-nav-count">{count}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Artist Sort & Multi-Facet Filter Bar (inside Ca sĩ mode) */}
+      {sectionMode === "artists" && artistStats.length > 0 && (
+        <div className="collections-controls-wrap">
+          <div className="collections-controls-bar">
+            <div className="playlist-sort-wrap" style={{ minWidth: "184px" }}>
+              <SmartSelect
+                value={artistSortBy}
+                onChange={setArtistSortBy}
+                options={ARTIST_SORT_OPTIONS}
+                className="smart-select-trigger--pill"
+                ariaLabel="Sắp xếp nghệ sĩ"
+              />
+            </div>
+
             <button
-              key={ct.id}
               type="button"
-              className={`editorial-nav-tab ${
-                sectionMode === "collections" && typeFilter === ct.id ? "editorial-nav-tab--active" : ""
+              className={`btn-secondary ${
+                artistFilterOpen || activeArtistFilterCount > 0 ? "btn-secondary--active" : ""
               }`}
-              onClick={() => {
-                setSectionMode("collections");
-                setTypeFilter(ct.id);
-              }}
+              onClick={() => setArtistFilterOpen((o) => !o)}
             >
-              <span>{ct.label}</span>
-              {count > 0 && <span className="editorial-nav-count">{count}</span>}
+              <FilterIcon size={14} />
+              <span>
+                Bộ lọc{activeArtistFilterCount > 0 ? ` (${activeArtistFilterCount})` : ""}
+              </span>
             </button>
-          );
-        })}
 
-        <span className="editorial-nav-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className={`btn-secondary ${artistOnlyWithAlbums ? "btn-secondary--active" : ""}`}
+              onClick={() => setArtistOnlyWithAlbums((v) => !v)}
+            >
+              <span>Có album</span>
+            </button>
 
-        <button
-          type="button"
-          className={`editorial-nav-tab editorial-nav-tab--artist ${
-            sectionMode === "artists" ? "editorial-nav-tab--active" : ""
-          }`}
-          onClick={() => setSectionMode("artists")}
-        >
-          <span>Ca sĩ</span>
-          {artistStats.length > 0 && (
-            <span className="editorial-nav-count">{artistStats.length}</span>
+            {(activeArtistFilterCount > 0 || artistQuery.trim()) && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setArtistGenreFilter("");
+                  setArtistOnlyWithAlbums(false);
+                  setArtistQuery("");
+                }}
+              >
+                <CloseIcon size={13} />
+                <span>Đặt lại</span>
+              </button>
+            )}
+
+            <span className="collections-result-count">
+              {filteredArtists.length === artistStats.length
+                ? `${artistStats.length} nghệ sĩ`
+                : `${filteredArtists.length} / ${artistStats.length} nghệ sĩ`}
+            </span>
+          </div>
+
+          {artistFilterOpen && (
+            <div className="filter-panel">
+              <div className="filter-panel__grid">
+                <SmartSelect
+                  value={artistGenreFilter}
+                  onChange={setArtistGenreFilter}
+                  options={artistGenreOptions}
+                  ariaLabel="Lọc nghệ sĩ theo thể loại"
+                />
+              </div>
+            </div>
           )}
-        </button>
-      </nav>
+        </div>
+      )}
 
       {/* Album / Collection Sort & Multi-Facet Filter Bar */}
       {sectionMode === "collections" && allItems.length > 0 && (
@@ -1086,8 +1213,8 @@ export default function CollectionsView({
 
       {sectionMode === "artists" ? (
         <>
-          {/* Warm Editorial Featured Artist Spotlight (only when not filtering by search) */}
-          {!artistQuery.trim() && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
+          {/* Warm Editorial Featured Artist Spotlight (only when not filtering by search/filters) */}
+          {!artistQuery.trim() && activeArtistFilterCount === 0 && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
             <div
               className="artist-spotlight"
               onClick={() => setSelectedArtistKey(topArtist.key)}

@@ -27,6 +27,7 @@ import { Ionicons } from "@expo/vector-icons";
 import SonothecaLogo from "./src/components/SonothecaLogo";
 import VinylTurntable from "./src/components/VinylTurntable";
 import ConfirmModal from "./src/components/ConfirmModal";
+import TrashModal from "./src/components/TrashModal";
 import OptionPickerModal from "./src/components/OptionPickerModal";
 import SongEditModal from "./src/components/SongEditModal";
 import CollectionModal from "./src/components/CollectionModal";
@@ -50,6 +51,7 @@ import {
   VINYL_STYLES,
 } from "./src/theme";
 import {
+  deletePersistedFile,
   formatReleaseDateDisplay,
   formatTime,
   getActiveLyricIndex,
@@ -67,6 +69,8 @@ const STORAGE_ARTISTS = "sonotheca_mobile_artists_v1";
 const STORAGE_FX = "sonotheca_mobile_fx_v1";
 const STORAGE_LIKES = "sonotheca_mobile_likes_v1";
 const STORAGE_STATS = "sonotheca_mobile_stats_v1";
+const STORAGE_TRASH = "sonotheca_mobile_trash_v1";
+const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function buildFileSig(name, size) {
   return `${String(name || "").trim().toLowerCase()}::${Number(size) || 0}`;
@@ -103,6 +107,14 @@ const COLLECTION_SORT_OPTIONS = [
   { value: "created_desc", label: "Mới tạo gần đây" },
 ];
 
+const ARTIST_SORT_OPTIONS = [
+  { value: "songs_desc", label: "Nhiều bài nhất" },
+  { value: "name_asc", label: "Tên A → Z" },
+  { value: "name_desc", label: "Tên Z → A" },
+  { value: "albums_desc", label: "Nhiều album nhất" },
+  { value: "duration_desc", label: "Tổng thời lượng" },
+];
+
 function guessCollectionType(releaseTypeRaw) {
   const rt = String(releaseTypeRaw || "").trim().toLowerCase();
   if (!rt) return "album";
@@ -130,6 +142,8 @@ function SonothecaMobileApp() {
   const [activeTab, setActiveTab] = useState("library"); // "library" | "collections" | "favorites" | "stats" | "settings"
   const [playlist, setPlaylist] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [trashItems, setTrashItems] = useState([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [artistProfiles, setArtistProfiles] = useState({});
   const [likedIds, setLikedIds] = useState([]);
   const [playStats, setPlayStats] = useState(() => normalizePlayStats(EMPTY_PLAY_STATS));
@@ -164,6 +178,10 @@ function SonothecaMobileApp() {
   const [collectionsSubMode, setCollectionsSubMode] = useState("collections"); // "collections" | "artists"
   const [selectedArtistKey, setSelectedArtistKey] = useState(null);
   const [artistSearch, setArtistSearch] = useState("");
+  const [artistSortBy, setArtistSortBy] = useState("songs_desc");
+  const [artistGenreFilter, setArtistGenreFilter] = useState("");
+  const [artistOnlyWithAlbums, setArtistOnlyWithAlbums] = useState(false);
+  const [artistFilterOpen, setArtistFilterOpen] = useState(false);
   const [editingArtist, setEditingArtist] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
   const [actionSong, setActionSong] = useState(null);
@@ -239,13 +257,14 @@ function SonothecaMobileApp() {
   useEffect(() => {
     (async () => {
       try {
-        const [rawSongs, rawCols, rawArtists, rawFx, rawLikes, rawStats] = await Promise.all([
+        const [rawSongs, rawCols, rawArtists, rawFx, rawLikes, rawStats, rawTrash] = await Promise.all([
           AsyncStorage.getItem(STORAGE_SONGS),
           AsyncStorage.getItem(STORAGE_COLS),
           AsyncStorage.getItem(STORAGE_ARTISTS),
           AsyncStorage.getItem(STORAGE_FX),
           AsyncStorage.getItem(STORAGE_LIKES),
           AsyncStorage.getItem(STORAGE_STATS),
+          AsyncStorage.getItem(STORAGE_TRASH),
         ]);
         if (rawSongs) {
           const parsedSongs = JSON.parse(rawSongs);
@@ -307,6 +326,21 @@ function SonothecaMobileApp() {
         if (rawStats) {
           setPlayStats(normalizePlayStats(JSON.parse(rawStats)));
         }
+        if (rawTrash) {
+          const parsedTrash = JSON.parse(rawTrash);
+          if (Array.isArray(parsedTrash)) {
+            const cutoff = Date.now() - TRASH_RETENTION_MS;
+            const kept = [];
+            for (const item of parsedTrash) {
+              if (item.deletedAt && item.deletedAt < cutoff) {
+                if (item.uri) deletePersistedFile(item.uri);
+              } else {
+                kept.push(item);
+              }
+            }
+            setTrashItems(kept.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)));
+          }
+        }
       } catch {
         // ignore storage errors on first launch
       }
@@ -336,6 +370,10 @@ function SonothecaMobileApp() {
   useEffect(() => {
     AsyncStorage.setItem(STORAGE_STATS, JSON.stringify(playStats)).catch(() => {});
   }, [playStats]);
+
+  useEffect(() => {
+    AsyncStorage.setItem(STORAGE_TRASH, JSON.stringify(trashItems)).catch(() => {});
+  }, [trashItems]);
 
   // Native Expo Audio Player
   const player = useAudioPlayer(null, { updateInterval: 250 });
@@ -753,6 +791,188 @@ function SonothecaMobileApp() {
     }
   };
 
+  const formatMobileMb = (songs) => {
+    const bytes = (songs || []).reduce((sum, s) => sum + (s?.size || 0), 0);
+    if (!bytes) return "";
+    const mb = bytes / (1024 * 1024);
+    return mb < 0.1 ? "<0.1 MB" : `${mb.toFixed(1)} MB`;
+  };
+
+  const deleteAudioFilesForSongs = (targets, remainingSongs = [], remainingTrash = []) => {
+    const keptUris = new Set([
+      ...remainingSongs.map((s) => s.uri).filter(Boolean),
+      ...remainingTrash.map((s) => s.uri).filter(Boolean),
+    ]);
+    const keptCovers = new Set([
+      ...remainingSongs.map((s) => s.metadata?.picture).filter(Boolean),
+      ...remainingTrash.map((s) => s.metadata?.picture).filter(Boolean),
+      ...collections.map((c) => c.cover).filter(Boolean),
+    ]);
+    let count = 0;
+    for (const song of targets) {
+      if (song.uri && !keptUris.has(song.uri)) {
+        if (deletePersistedFile(song.uri)) count += 1;
+      }
+      if (song.metadata?.picture && !keptCovers.has(song.metadata.picture)) {
+        deletePersistedFile(song.metadata.picture);
+      }
+    }
+    return count;
+  };
+
+  // Move songs into Sonotheca Trash (default safe mode) OR permanently delete files (opt-in 2-step confirm!)
+  const executeMobileDeleteSongs = (ids, { deleteOriginalFiles = false } = {}) => {
+    const idSet = new Set(ids || []);
+    if (idSet.size === 0) return;
+
+    const targets = playlist.filter((s) => idSet.has(s.id));
+    const curId = currentSong?.id;
+    if (curId && idSet.has(curId)) {
+      try {
+        player.pause();
+      } catch {
+        // ignore
+      }
+    }
+
+    const remainingSongs = playlist.filter((s) => !idSet.has(s.id));
+    const totalMb = formatMobileMb(targets);
+
+    if (deleteOriginalFiles) {
+      const deletedFiles = deleteAudioFilesForSongs(targets, remainingSongs, trashItems);
+      setPlaylist(remainingSongs);
+      if (remainingSongs.length === 0) setCurrentSongIndex(null);
+      else if (curId) {
+        const idx = remainingSongs.findIndex((s) => s.id === curId);
+        setCurrentSongIndex(idx !== -1 ? idx : 0);
+      }
+      setCollections((prev) =>
+        prev.map((c) => ({ ...c, songIds: (c.songIds || []).filter((id) => !idSet.has(id)) }))
+      );
+      setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
+      setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
+      setSelectedIds([]);
+      setSelectionMode(false);
+      showToast(
+        deletedFiles > 0
+          ? `Đã xóa vĩnh viễn ${targets.length} bài & ${deletedFiles} tệp gốc${totalMb ? ` (${totalMb})` : ""}`
+          : `Đã xóa vĩnh viễn ${targets.length} bài hát`
+      );
+      return;
+    }
+
+    // Default: move into Sonotheca Trash (preserving audio file, likes & collections for 30-day recovery!)
+    const likedSet = new Set(likedIds);
+    const now = Date.now();
+    const trashed = targets.map((s) => ({
+      ...s,
+      deletedAt: now,
+      wasLiked: likedSet.has(s.id),
+      collectionIds: collections.filter((c) => (c.songIds || []).includes(s.id)).map((c) => c.id),
+    }));
+
+    setTrashItems((prev) => [...trashed, ...prev.filter((t) => !idSet.has(t.id))]);
+    setPlaylist(remainingSongs);
+    if (remainingSongs.length === 0) setCurrentSongIndex(null);
+    else if (curId) {
+      const idx = remainingSongs.findIndex((s) => s.id === curId);
+      setCurrentSongIndex(idx !== -1 ? idx : 0);
+    }
+    setCollections((prev) =>
+      prev.map((c) => ({ ...c, songIds: (c.songIds || []).filter((id) => !idSet.has(id)) }))
+    );
+    setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
+    setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
+    setSelectedIds([]);
+    setSelectionMode(false);
+    showToast(
+      targets.length === 1
+        ? "Đã chuyển 1 bài vào Thùng rác (có thể khôi phục)"
+        : `Đã chuyển ${targets.length} bài vào Thùng rác (có thể khôi phục)`
+    );
+  };
+
+  const handleRestoreTrashItems = (trashIds) => {
+    const idSet = new Set(trashIds || []);
+    if (idSet.size === 0) return;
+    const restoring = trashItems.filter((t) => idSet.has(t.id));
+    if (!restoring.length) return;
+
+    const cleanSongs = restoring.map((item) => {
+      const copy = { ...item };
+      delete copy.deletedAt;
+      delete copy.wasLiked;
+      delete copy.collectionIds;
+      return copy;
+    });
+
+    setPlaylist((prev) => {
+      const existingIds = new Set(prev.map((s) => s.id));
+      const next = [...prev, ...cleanSongs.filter((s) => !existingIds.has(s.id))];
+      if (currentSongIndex === null && next.length > 0) setCurrentSongIndex(0);
+      return next;
+    });
+
+    const restoredLikes = restoring.filter((t) => t.wasLiked).map((t) => t.id);
+    if (restoredLikes.length) {
+      setLikedIds((prev) => [...new Set([...prev, ...restoredLikes])]);
+    }
+
+    const colMap = new Map();
+    restoring.forEach((t) => {
+      (t.collectionIds || []).forEach((cId) => {
+        if (!colMap.has(cId)) colMap.set(cId, []);
+        colMap.get(cId).push(t.id);
+      });
+    });
+    if (colMap.size > 0) {
+      setCollections((prev) =>
+        prev.map((c) => {
+          const addIds = colMap.get(c.id);
+          return addIds?.length
+            ? { ...c, songIds: [...new Set([...(c.songIds || []), ...addIds])] }
+            : c;
+        })
+      );
+    }
+
+    setTrashItems((prev) => prev.filter((t) => !idSet.has(t.id)));
+    showToast(`Đã khôi phục ${restoring.length} bài hát về thư viện!`);
+  };
+
+  const requestPermanentDeleteTrash = (trashIds) => {
+    const ids = [...new Set(trashIds || [])];
+    if (!ids.length) return;
+    const targets = ids.map((id) => trashItems.find((t) => t.id === id)).filter(Boolean);
+    const names = targets.map((s) => s.metadata?.title || s.name);
+    const totalMb = formatMobileMb(targets);
+
+    openConfirm({
+      title:
+        ids.length === 1
+          ? "Xóa vĩnh viễn bài hát này?"
+          : `Dọn sạch ${ids.length} bài trong Thùng rác?`,
+      message: `Tệp nhạc gốc lưu trên máy${
+        totalMb ? ` (${totalMb})` : ""
+      } sẽ bị xóa vĩnh viễn để giải phóng bộ nhớ và KHÔNG THỂ khôi phục nữa.`,
+      items: names,
+      confirmLabel: ids.length === 1 ? "Xóa vĩnh viễn" : `Xóa vĩnh viễn (${ids.length})`,
+      danger: true,
+      onConfirm: () => {
+        const idSet = new Set(ids);
+        const remainingTrash = trashItems.filter((t) => !idSet.has(t.id));
+        const deletedFiles = deleteAudioFilesForSongs(targets, playlist, remainingTrash);
+        setTrashItems(remainingTrash);
+        closeConfirm();
+        showToast(
+          deletedFiles > 0
+            ? `Đã xóa vĩnh viễn ${ids.length} bài & giải phóng ${totalMb || `${deletedFiles} tệp`}`
+            : `Đã xóa vĩnh viễn ${ids.length} bài khỏi Thùng rác`
+        );
+      },
+    });
+  };
+
   // One-click Library Deduplication Scanner
   const handleScanRemoveDuplicates = () => {
     if (playlist.length < 2) {
@@ -781,31 +1001,25 @@ function SonothecaMobileApp() {
       return;
     }
 
+    const dupTargets = dupIds.map((id) => playlist.find((s) => s.id === id)).filter(Boolean);
+    const totalMb = formatMobileMb(dupTargets);
     openConfirm({
       title: `Tìm thấy ${dupIds.length} bài hát trùng lặp`,
-      message: "Các bản sao trùng lặp sẽ được gỡ khỏi thư viện, giữ lại bản gốc đầu tiên.",
+      message:
+        "Các bản sao trùng lặp sẽ được chuyển vào Thùng rác Sonotheca (có thể khôi phục trong 30 ngày).",
       items: dupNames,
-      confirmLabel: `Dọn ${dupIds.length} bài trùng`,
+      confirmLabel: `Chuyển ${dupIds.length} bài vào Thùng rác`,
       danger: true,
-      onConfirm: () => {
-        const idSet = new Set(dupIds);
-        const curId = currentSong?.id;
-        setPlaylist((prev) => {
-          const next = prev.filter((s) => !idSet.has(s.id));
-          if (next.length === 0) setCurrentSongIndex(null);
-          else if (curId) {
-            const idx = next.findIndex((s) => s.id === curId);
-            setCurrentSongIndex(idx !== -1 ? idx : 0);
-          }
-          return next;
-        });
-        setCollections((prev) =>
-          prev.map((c) => ({ ...c, songIds: (c.songIds || []).filter((id) => !idSet.has(id)) }))
-        );
-        setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
-        setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
+      checkboxOption: {
+        label: `Xóa ngay vĩnh viễn tệp gốc (bỏ qua Thùng rác${totalMb ? ` • ${totalMb}` : ""})`,
+        description: "Xóa lập tức tệp trùng khỏi bộ nhớ máy để giải phóng dung lượng ngay.",
+        warning: "Cảnh báo: Tệp nhạc trùng sẽ bị xóa vĩnh viễn, không vào Thùng rác!",
+        confirmLabelWhenChecked: `Xóa vĩnh viễn ${dupIds.length} bài`,
+        finalConfirmLabel: "Tôi hiểu, xóa vĩnh viễn",
+      },
+      onConfirm: (opts) => {
+        executeMobileDeleteSongs(dupIds, opts);
         closeConfirm();
-        showToast(`Đã dọn sạch ${dupIds.length} bài hát trùng lặp!`);
       },
     });
   };
@@ -1133,64 +1347,58 @@ function SonothecaMobileApp() {
   const requestDeleteSongs = (ids) => {
     const unique = [...new Set(ids)];
     if (!unique.length) return;
-    const names = unique
-      .map((id) => playlist.find((s) => s.id === id))
-      .filter(Boolean)
-      .map((s) => s.metadata?.title || s.name);
+    const targets = unique.map((id) => playlist.find((s) => s.id === id)).filter(Boolean);
+    const names = targets.map((s) => s.metadata?.title || s.name);
+    const totalMb = formatMobileMb(targets);
 
     openConfirm({
-      title: unique.length === 1 ? "Xóa bài hát này?" : `Xóa ${unique.length} bài hát đã chọn?`,
-      message: "Các bài hát sẽ được gỡ khỏi thư viện Sonotheca và mọi bộ sưu tập.",
+      title:
+        unique.length === 1
+          ? "Chuyển bài hát vào Thùng rác?"
+          : `Chuyển ${unique.length} bài hát vào Thùng rác?`,
+      message:
+        "Bài hát cùng tệp âm thanh sẽ được giữ an toàn trong Thùng rác Sonotheca (30 ngày) để bạn khôi phục bất cứ lúc nào.",
       items: names,
-      confirmLabel: unique.length === 1 ? "Xóa bài hát" : `Xóa ${unique.length} bài`,
+      confirmLabel: unique.length === 1 ? "Vào Thùng rác" : `Vào Thùng rác (${unique.length})`,
       danger: true,
-      onConfirm: () => {
-        const idSet = new Set(unique);
-        const curId = currentSong?.id;
-        setPlaylist((prev) => {
-          const next = prev.filter((s) => !idSet.has(s.id));
-          if (next.length === 0) {
-            setCurrentSongIndex(null);
-          } else if (curId) {
-            const idx = next.findIndex((s) => s.id === curId);
-            setCurrentSongIndex(idx !== -1 ? idx : 0);
-          }
-          return next;
-        });
-        setCollections((prev) =>
-          prev.map((c) => ({ ...c, songIds: (c.songIds || []).filter((id) => !idSet.has(id)) }))
-        );
-        setLikedIds((prev) => prev.filter((id) => !idSet.has(id)));
-        setUpNextIds((prev) => prev.filter((id) => !idSet.has(id)));
-        setSelectedIds([]);
-        setSelectionMode(false);
+      checkboxOption: {
+        label:
+          unique.length === 1
+            ? `Xóa vĩnh viễn ngay tệp gốc (bỏ qua Thùng rác${totalMb ? ` • ${totalMb}` : ""})`
+            : `Xóa vĩnh viễn ngay ${unique.length} tệp gốc (bỏ qua Thùng rác${totalMb ? ` • ${totalMb}` : ""})`,
+        description: "Xóa ngay tệp âm thanh khỏi bộ nhớ máy để giải phóng dung lượng.",
+        warning: "Cảnh báo: Tệp sẽ bị xóa vĩnh viễn, KHÔNG nằm trong Thùng rác và không thể khôi phục!",
+        confirmLabelWhenChecked: unique.length === 1 ? "Xóa vĩnh viễn" : `Xóa vĩnh viễn (${unique.length})`,
+        finalConfirmLabel: "Tôi hiểu, xóa vĩnh viễn",
+      },
+      onConfirm: (opts) => {
+        executeMobileDeleteSongs(unique, opts);
         closeConfirm();
-        showToast(unique.length === 1 ? "Đã xóa 1 bài hát" : `Đã xóa ${unique.length} bài hát`);
       },
     });
   };
 
   const requestClearAll = () => {
     if (!playlist.length) return;
+    const targets = [...playlist];
+    const allIds = targets.map((s) => s.id);
+    const totalMb = formatMobileMb(targets);
     openConfirm({
-      title: `Xóa toàn bộ ${playlist.length} bài hát?`,
-      message: "Toàn bộ thư viện nhạc trong Sonotheca sẽ được dọn sạch.",
-      confirmLabel: "Xóa tất cả",
+      title: `Chuyển toàn bộ ${playlist.length} bài vào Thùng rác?`,
+      message:
+        "Toàn bộ bài hát sẽ được đưa vào Thùng rác Sonotheca (giữ 30 ngày để khôi phục).",
+      confirmLabel: `Vào Thùng rác (${playlist.length})`,
       danger: true,
-      onConfirm: () => {
-        try {
-          player.pause();
-        } catch {
-          // ignore
-        }
-        setPlaylist([]);
-        setCurrentSongIndex(null);
-        setLikedIds([]);
-        setUpNextIds([]);
-        setSelectedIds([]);
-        setSelectionMode(false);
+      checkboxOption: {
+        label: `Xóa vĩnh viễn ngay toàn bộ ${targets.length} tệp gốc (bỏ qua Thùng rác${totalMb ? ` • ${totalMb}` : ""})`,
+        description: "Dọn sạch toàn bộ tệp âm thanh khỏi bộ nhớ máy ngay lập tức.",
+        warning: "Cảnh báo: Toàn bộ tệp âm thanh sẽ bị xóa vĩnh viễn và không thể khôi phục!",
+        confirmLabelWhenChecked: "Xóa vĩnh viễn tất cả",
+        finalConfirmLabel: "Tôi hiểu, xóa vĩnh viễn",
+      },
+      onConfirm: (opts) => {
+        executeMobileDeleteSongs(allIds, opts);
         closeConfirm();
-        showToast("Đã xóa toàn bộ thư viện");
       },
     });
   };
@@ -1535,15 +1743,47 @@ function SonothecaMobileApp() {
       });
   }, [playlist, artistProfiles]);
 
+  const artistGenreOptions = useMemo(() => {
+    const set = new Set();
+    artistStats.forEach((a) => (a.genres || []).forEach((g) => g && set.add(g)));
+    return [...set].sort((a, b) => a.localeCompare(b, "vi"));
+  }, [artistStats]);
+
+  const activeArtistFilterCount = [
+    artistGenreFilter,
+    artistOnlyWithAlbums ? "albums" : "",
+  ].filter(Boolean).length;
+
   const filteredArtists = useMemo(() => {
     const q = artistSearch.trim().toLowerCase();
-    if (!q) return artistStats;
-    return artistStats.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.genres.some((g) => g.toLowerCase().includes(q))
-    );
-  }, [artistStats, artistSearch]);
+    return artistStats
+      .filter((a) => {
+        if (artistGenreFilter && !(a.genres || []).includes(artistGenreFilter)) return false;
+        if (artistOnlyWithAlbums && a.albumCount === 0) return false;
+        if (!q) return true;
+        return (
+          a.name.toLowerCase().includes(q) ||
+          a.genres.some((g) => g.toLowerCase().includes(q)) ||
+          [...(a.albumSet || [])].some((alb) => alb.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (a.name === "Nghệ sĩ chưa rõ") return 1;
+        if (b.name === "Nghệ sĩ chưa rõ") return -1;
+        if (artistSortBy === "name_asc") return a.name.localeCompare(b.name, "vi");
+        if (artistSortBy === "name_desc") return b.name.localeCompare(a.name, "vi");
+        if (artistSortBy === "albums_desc") {
+          if (b.albumCount !== a.albumCount) return b.albumCount - a.albumCount;
+          return b.songCount - a.songCount;
+        }
+        if (artistSortBy === "duration_desc") {
+          if (b.totalDuration !== a.totalDuration) return b.totalDuration - a.totalDuration;
+          return b.songCount - a.songCount;
+        }
+        if (b.songCount !== a.songCount) return b.songCount - a.songCount;
+        return a.name.localeCompare(b.name, "vi");
+      });
+  }, [artistStats, artistSearch, artistGenreFilter, artistOnlyWithAlbums, artistSortBy]);
 
   const activeArtist = useMemo(
     () => artistStats.find((a) => a.key === selectedArtistKey) || null,
@@ -1871,6 +2111,18 @@ function SonothecaMobileApp() {
                   <Ionicons name="checkbox-outline" size={14} color={selectionMode ? accent.accent : surface.textSec} />
                   <Text style={{ color: selectionMode ? accent.accent : surface.textSec, fontWeight: "700", fontSize: 12.5 }}>
                     {selectionMode ? "Xong" : "Chọn"}
+                  </Text>
+                </Pressable>
+              )}
+
+              {trashItems.length > 0 && (
+                <Pressable
+                  style={[styles.chipBtn, { backgroundColor: surface.elevated, borderColor: surface.border }]}
+                  onPress={() => setTrashOpen(true)}
+                >
+                  <Ionicons name="trash-bin-outline" size={14} color={accent.accent} />
+                  <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                    Thùng rác ({trashItems.length})
                   </Text>
                 </Pressable>
               )}
@@ -2541,86 +2793,219 @@ function SonothecaMobileApp() {
                 </Pressable>
               </View>
 
-              {/* Single Clean Editorial Category Strip (Albums/Playlists + Artists unified!) */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 6, paddingBottom: 2 }}
+              {/* Pinned 1-Tap 2-Segment Mode Switcher: Album & Playlist | Ca sĩ (ZERO swiping!) */}
+              <View
+                style={[
+                  styles.modeSegmented,
+                  { backgroundColor: surface.elevated, borderColor: surface.border },
+                ]}
               >
-                {[{ id: "all", label: "Tất cả" }, ...COLLECTION_TYPES].map((ct) => {
-                  const active = collectionsSubMode === "collections" && colTypeFilter === ct.id;
-                  return (
-                    <Pressable
-                      key={ct.id}
-                      style={[
-                        styles.editorialChip,
-                        {
-                          backgroundColor: active ? accent.soft : "transparent",
-                          borderColor: active ? accent.accent : surface.border,
-                        },
-                      ]}
-                      onPress={() => {
-                        setCollectionsSubMode("collections");
-                        setColTypeFilter(ct.id);
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: active ? accent.accent : surface.textSec,
-                          fontWeight: active ? "800" : "600",
-                          fontSize: 13,
-                        }}
-                      >
-                        {ct.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                <Pressable
+                  style={[
+                    styles.modeSegBtn,
+                    collectionsSubMode === "collections" && { backgroundColor: accent.accent },
+                  ]}
+                  onPress={() => setCollectionsSubMode("collections")}
+                >
+                  <Ionicons
+                    name="albums-outline"
+                    size={15}
+                    color={collectionsSubMode === "collections" ? "#fff" : surface.textSec}
+                  />
+                  <Text
+                    style={{
+                      color: collectionsSubMode === "collections" ? "#fff" : surface.textSec,
+                      fontWeight: "800",
+                      fontSize: 13,
+                    }}
+                  >
+                    Album & Playlist{rawAllCollections.length > 0 ? ` (${rawAllCollections.length})` : ""}
+                  </Text>
+                </Pressable>
 
                 <Pressable
                   style={[
-                    styles.editorialChip,
-                    {
-                      backgroundColor: collectionsSubMode === "artists" ? accent.accent : "transparent",
-                      borderColor: collectionsSubMode === "artists" ? accent.accent : surface.border,
-                    },
+                    styles.modeSegBtn,
+                    collectionsSubMode === "artists" && { backgroundColor: accent.accent },
                   ]}
                   onPress={() => setCollectionsSubMode("artists")}
                 >
+                  <Ionicons
+                    name="people-outline"
+                    size={15}
+                    color={collectionsSubMode === "artists" ? "#fff" : surface.textSec}
+                  />
                   <Text
                     style={{
                       color: collectionsSubMode === "artists" ? "#fff" : surface.textSec,
-                      fontWeight: collectionsSubMode === "artists" ? "800" : "600",
+                      fontWeight: "800",
                       fontSize: 13,
                     }}
                   >
                     Ca sĩ{artistStats.length > 0 ? ` (${artistStats.length})` : ""}
                   </Text>
                 </Pressable>
-              </ScrollView>
+              </View>
+
+              {/* Release Type Strip — only shown inside Album & Playlist mode */}
+              {collectionsSubMode === "collections" && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 6, paddingBottom: 2 }}
+                >
+                  {[{ id: "all", label: "Tất cả" }, ...COLLECTION_TYPES].map((ct) => {
+                    const active = colTypeFilter === ct.id;
+                    const count = ct.id === "all"
+                      ? rawAllCollections.length
+                      : collectionFilterMeta.typeCounts.get(ct.id) || 0;
+                    return (
+                      <Pressable
+                        key={ct.id}
+                        style={[
+                          styles.editorialChip,
+                          {
+                            backgroundColor: active ? accent.soft : "transparent",
+                            borderColor: active ? accent.accent : surface.border,
+                          },
+                        ]}
+                        onPress={() => setColTypeFilter(ct.id)}
+                      >
+                        <Text
+                          style={{
+                            color: active ? accent.accent : surface.textSec,
+                            fontWeight: active ? "800" : "600",
+                            fontSize: 12.5,
+                          }}
+                        >
+                          {ct.label}{count > 0 && ct.id !== "all" ? ` (${count})` : ""}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              )}
 
               {collectionsSubMode === "artists" ? (
                 <>
                   {artistStats.length > 0 && (
-                    <View style={[styles.searchBox, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
-                      <Ionicons name="search" size={16} color={surface.textMuted} />
-                      <TextInput
-                        style={[styles.searchInput, { color: surface.text }]}
-                        value={artistSearch}
-                        onChangeText={setArtistSearch}
-                        placeholder="Tìm nghệ sĩ..."
-                        placeholderTextColor={surface.textMuted}
-                      />
-                      {!!artistSearch && (
-                        <Pressable onPress={() => setArtistSearch("")}>
-                          <Ionicons name="close-circle" size={17} color={surface.textMuted} />
+                    <View style={{ gap: 8 }}>
+                      <View style={[styles.searchBox, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+                        <Ionicons name="search" size={16} color={surface.textMuted} />
+                        <TextInput
+                          style={[styles.searchInput, { color: surface.text }]}
+                          value={artistSearch}
+                          onChangeText={setArtistSearch}
+                          placeholder="Tìm nghệ sĩ, thể loại, album..."
+                          placeholderTextColor={surface.textMuted}
+                        />
+                        {!!artistSearch && (
+                          <Pressable onPress={() => setArtistSearch("")}>
+                            <Ionicons name="close-circle" size={17} color={surface.textMuted} />
+                          </Pressable>
+                        )}
+                      </View>
+
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                        <Pressable
+                          style={[styles.chipBtn, { backgroundColor: surface.elevated, borderColor: surface.border }]}
+                          onPress={() => setFilterPicker("artist_sort")}
+                        >
+                          <Ionicons name="swap-vertical" size={14} color={accent.accent} />
+                          <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                            {ARTIST_SORT_OPTIONS.find((o) => o.value === artistSortBy)?.label || "Sắp xếp"}
+                          </Text>
                         </Pressable>
+
+                        <Pressable
+                          style={[
+                            styles.chipBtn,
+                            {
+                              backgroundColor: artistFilterOpen || activeArtistFilterCount > 0 ? accent.soft : surface.elevated,
+                              borderColor: artistFilterOpen || activeArtistFilterCount > 0 ? accent.accent : surface.border,
+                            },
+                          ]}
+                          onPress={() => setArtistFilterOpen((o) => !o)}
+                        >
+                          <Ionicons
+                            name="funnel-outline"
+                            size={14}
+                            color={artistFilterOpen || activeArtistFilterCount > 0 ? accent.accent : surface.textSec}
+                          />
+                          <Text
+                            style={{
+                              color: artistFilterOpen || activeArtistFilterCount > 0 ? accent.accent : surface.textSec,
+                              fontWeight: "700",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            Bộ lọc{activeArtistFilterCount > 0 ? ` (${activeArtistFilterCount})` : ""}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          style={[
+                            styles.chipBtn,
+                            {
+                              backgroundColor: artistOnlyWithAlbums ? accent.soft : surface.elevated,
+                              borderColor: artistOnlyWithAlbums ? accent.accent : surface.border,
+                            },
+                          ]}
+                          onPress={() => setArtistOnlyWithAlbums((v) => !v)}
+                        >
+                          <Text
+                            style={{
+                              color: artistOnlyWithAlbums ? accent.accent : surface.textSec,
+                              fontWeight: "700",
+                              fontSize: 12.5,
+                            }}
+                          >
+                            Có album
+                          </Text>
+                        </Pressable>
+
+                        {(activeArtistFilterCount > 0 || artistSearch.trim().length > 0) && (
+                          <Pressable
+                            style={[styles.chipBtn, { backgroundColor: "rgba(255,92,114,0.12)", borderColor: "rgba(255,92,114,0.3)" }]}
+                            onPress={() => {
+                              setArtistGenreFilter("");
+                              setArtistOnlyWithAlbums(false);
+                              setArtistSearch("");
+                            }}
+                          >
+                            <Ionicons name="close" size={14} color="#ff5c72" />
+                            <Text style={{ color: "#ff5c72", fontWeight: "700", fontSize: 12.5 }}>Đặt lại</Text>
+                          </Pressable>
+                        )}
+                      </ScrollView>
+
+                      {artistFilterOpen && (
+                        <View style={[styles.filterCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                            <Pressable
+                              style={[styles.miniFilterBtn, { backgroundColor: artistGenreFilter ? accent.soft : surface.surface }]}
+                              onPress={() => setFilterPicker("artist_genre")}
+                            >
+                              <Text style={{ color: artistGenreFilter ? accent.accent : surface.textSec, fontSize: 12, fontWeight: "700" }}>
+                                {artistGenreFilter || "Thể loại"}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.miniFilterBtn, { backgroundColor: artistOnlyWithAlbums ? accent.soft : surface.surface }]}
+                              onPress={() => setArtistOnlyWithAlbums((v) => !v)}
+                            >
+                              <Text style={{ color: artistOnlyWithAlbums ? accent.accent : surface.textSec, fontSize: 12, fontWeight: "700" }}>
+                                Chỉ ca sĩ có album
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
                       )}
                     </View>
                   )}
 
                   {/* Warm Featured Artist Spotlight */}
-                  {!artistSearch.trim() && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
+                  {!artistSearch.trim() && activeArtistFilterCount === 0 && topArtist && topArtist.name !== "Nghệ sĩ chưa rõ" && (
                     <Pressable
                       style={[
                         styles.artistSpotlightCard,
@@ -3332,6 +3717,29 @@ function SonothecaMobileApp() {
               <Ionicons name="refresh" size={16} color="#fff" />
               <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>
                 Quét lại thẻ từ tệp ({playlist.length} bài)
+              </Text>
+            </Pressable>
+          </View>
+
+          {/* Sonotheca Recycle Bin / Trash Card */}
+          <View style={[styles.setCard, { backgroundColor: surface.elevated, borderColor: surface.border }]}>
+            <Text style={[styles.setTitle, { color: surface.text }]}>
+              Thùng rác Sonotheca{trashItems.length > 0 ? ` (${trashItems.length} bài)` : ""}
+            </Text>
+            <Text style={{ color: surface.textSec, fontSize: 12.5, lineHeight: 18 }}>
+              {trashItems.length > 0
+                ? `Đang giữ ${trashItems.length} bài hát${
+                    formatMobileMb(trashItems) ? ` (${formatMobileMb(trashItems)})` : ""
+                  } trong 30 ngày — khôi phục về thư viện hoặc dọn sạch để giải phóng bộ nhớ.`
+                : "Các bài hát bạn xóa sẽ được chuyển vào đây và giữ an toàn 30 ngày trước khi xóa vĩnh viễn."}
+            </Text>
+            <Pressable
+              style={[styles.chipBtn, { alignSelf: "flex-start", backgroundColor: surface.surface, borderColor: surface.border }]}
+              onPress={() => setTrashOpen(true)}
+            >
+              <Ionicons name="trash-bin-outline" size={15} color={accent.accent} />
+              <Text style={{ color: surface.text, fontWeight: "700", fontSize: 12.5 }}>
+                Mở Thùng rác{trashItems.length > 0 ? ` (${trashItems.length})` : ""}
               </Text>
             </Pressable>
           </View>
@@ -4266,6 +4674,31 @@ function SonothecaMobileApp() {
         accent={accent}
       />
 
+      {/* Artist Sort & Filter Pickers */}
+      <OptionPickerModal
+        visible={filterPicker === "artist_sort"}
+        title="Sắp xếp Ca sĩ / Nghệ sĩ"
+        options={ARTIST_SORT_OPTIONS}
+        selectedValue={artistSortBy}
+        onSelectSingle={setArtistSortBy}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+      <OptionPickerModal
+        visible={filterPicker === "artist_genre"}
+        title="Lọc Ca sĩ theo Thể loại"
+        options={[
+          { value: "", label: "Tất cả thể loại" },
+          ...artistGenreOptions.map((v) => ({ value: v, label: v })),
+        ]}
+        selectedValue={artistGenreFilter}
+        onSelectSingle={setArtistGenreFilter}
+        onClose={() => setFilterPicker(null)}
+        surface={surface}
+        accent={accent}
+      />
+
       {/* Song Metadata & Spacious Lyrics Studio Modal */}
       <SongEditModal
         visible={Boolean(editingSong)}
@@ -4307,7 +4740,19 @@ function SonothecaMobileApp() {
         accent={accent}
       />
 
-      {/* 100% Internal Confirm Modal */}
+      {/* Sonotheca Internal Recycle Bin / Trash Modal */}
+      <TrashModal
+        visible={trashOpen}
+        trashItems={trashItems}
+        onRestoreItems={handleRestoreTrashItems}
+        onRequestDeletePermanent={(ids) => requestPermanentDeleteTrash(ids)}
+        onRequestEmptyTrash={() => requestPermanentDeleteTrash(trashItems.map((t) => t.id))}
+        onClose={() => setTrashOpen(false)}
+        surface={surface}
+        accent={accent}
+      />
+
+      {/* 100% Internal Confirm Modal (with 2-Step Original File Deletion Safeguard) */}
       <ConfirmModal
         visible={Boolean(confirmState.visible)}
         title={confirmState.title}
@@ -4315,7 +4760,8 @@ function SonothecaMobileApp() {
         items={confirmState.items}
         confirmLabel={confirmState.confirmLabel}
         danger={confirmState.danger}
-        onConfirm={confirmState.onConfirm}
+        checkboxOption={confirmState.checkboxOption}
+        onConfirm={(opts) => confirmState.onConfirm?.(opts)}
         onCancel={closeConfirm}
         surface={surface}
         accent={accent}
@@ -5144,5 +5590,22 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
+  },
+  modeSegmented: {
+    flexDirection: "row",
+    padding: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    gap: 4,
+  },
+  modeSegBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 999,
   },
 });

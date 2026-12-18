@@ -61,6 +61,8 @@ export default function Playlist({
   onReorderPlaylist,
   onRequestDeleteSongs,
   onRequestClearPlaylist,
+  trashCount = 0,
+  onOpenTrash,
   onSaveCollection,
   onAddSongsToCollection,
   onTriggerUpload,
@@ -533,6 +535,20 @@ export default function Playlist({
                       <span>Tạo Playlist / Album / EP</span>
                     </button>
 
+                    {onOpenTrash && (
+                      <button
+                        type="button"
+                        className="context-menu__item"
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          onOpenTrash();
+                        }}
+                      >
+                        <TrashIcon size={15} />
+                        <span>Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}</span>
+                      </button>
+                    )}
+
                     <div className="context-menu__divider" />
 
                     <button
@@ -698,15 +714,22 @@ export default function Playlist({
           <p style={{ fontSize: "13.5px", color: "var(--text-secondary)", maxWidth: "400px" }}>
             Thêm những bản nhạc yêu thích để thưởng thức với mâm đĩa than Hi-Fi và tổ chức thành Playlist, Album, EP hay Single.
           </p>
-          <button
-            type="button"
-            className="header-upload-btn"
-            style={{ marginTop: "6px" }}
-            onClick={onTriggerUpload}
-          >
-            <UploadIcon size={16} />
-            <span>Thêm nhạc vào thư viện</span>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center", marginTop: "6px" }}>
+            <button
+              type="button"
+              className="header-upload-btn"
+              onClick={onTriggerUpload}
+            >
+              <UploadIcon size={16} />
+              <span>Thêm nhạc vào thư viện</span>
+            </button>
+            {trashCount > 0 && onOpenTrash && (
+              <button type="button" className="btn-secondary" onClick={onOpenTrash}>
+                <TrashIcon size={15} />
+                <span>Mở Thùng rác ({trashCount})</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         /* Uniform Multi-Column Aligned Track Table */

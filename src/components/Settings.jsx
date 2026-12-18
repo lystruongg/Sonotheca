@@ -32,6 +32,9 @@ export default function Settings({
   onInstallPwa,
   songCount = 0,
   totalBytes = 0,
+  trashCount = 0,
+  trashBytes = 0,
+  onOpenTrash,
   onClearPlaylist,
   onScanRemoveDuplicates,
   onExportBackup,
@@ -504,6 +507,24 @@ export default function Settings({
                 </button>
               </div>
             )}
+          </div>
+
+          <div className="setting-row" style={{ paddingTop: "12px", borderTop: "1px solid var(--border-subtle)" }}>
+            <div>
+              <div className="setting-row__title">
+                Thùng rác Sonotheca{trashCount > 0 ? ` (${trashCount} bài)` : ""}
+              </div>
+              <div className="setting-row__sub">
+                {trashCount > 0
+                  ? `Đang giữ ${trashCount} bài hát (${formatBytes(trashBytes)}) trong 30 ngày — khôi phục hoặc dọn sạch`
+                  : "Các bài hát đã xóa sẽ được giữ an toàn tại đây trong 30 ngày để khôi phục"}
+              </div>
+            </div>
+
+            <button type="button" className="btn-secondary" onClick={onOpenTrash}>
+              <TrashIcon size={14} />
+              <span>Mở Thùng rác{trashCount > 0 ? ` (${trashCount})` : ""}</span>
+            </button>
           </div>
 
           <div className="setting-row" style={{ paddingTop: "12px", borderTop: "1px solid var(--border-subtle)" }}>
